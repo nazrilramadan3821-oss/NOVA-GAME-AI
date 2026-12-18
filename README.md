@@ -1,11 +1,12 @@
 # NOVA GAME AI
 
-Panel mini transparan (Android 11–14) yang tampil di atas game dan menampilkan statistik **sistem**: RAM, suhu baterai, status thermal, dan tren singkat. Kotlin + Android SDK, tanpa dependency tambahan.
+Panel gaya "game turbo" (Android 11–14) yang tampil di atas game: gauge RAM dan suhu baterai, durasi sesi, sisa baterai, status thermal, tren singkat, dan tombol cepat (Jangan Ganggu, Baterai, Layar, Buka NOVA). Kotlin + Android SDK, tanpa dependency tambahan.
 
 ## Yang tersedia dan batasannya
 
 - RAM: statistik seluruh sistem, **bukan** RAM Free Fire.
 - Suhu: suhu baterai + status thermal Android. Suhu CPU/GPU tidak tersedia untuk aplikasi biasa ("Tidak tersedia").
+- Beban CPU % dan GPU %: **tidak tersedia**. Android memblokir pembacaannya untuk aplikasi biasa (panel Game Turbo bawaan HP bisa karena ia bagian dari sistem). Gauge NOVA memakai RAM dan suhu baterai yang asli.
 - FPS: **tidak tersedia**. Android tidak mengizinkan aplikasi biasa membaca FPS game lain, dan refresh rate layar bukan FPS game.
 - Booster: hanya jalan pintas ke pengaturan baterai, layar, dan Jangan Ganggu, plus saran teks. Tidak ada root, tidak mematikan proses, tidak menyentuh file/memori game.
 - Asisten AI: saat ini lokal (offline, berbasis aturan). Antarmuka `AiAssistant` disiapkan untuk AI online lewat backend aman nanti (jangan taruh API key di APK).

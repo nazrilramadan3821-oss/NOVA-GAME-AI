@@ -7,8 +7,8 @@ import android.provider.Settings
 
 /** Membuka halaman akses Jangan Ganggu milik NOVA; jika ROM tidak punya halaman detail, buka daftar umum. */
 object DndSettings {
-    /** Konstanta ini tidak ada di SDK publik 34, jadi ditulis sebagai string aksi sistemnya. */
-    const val ACTION_DETAIL = "android.settings.NOTIFICATION_POLICY_ACCESS_DETAIL_SETTINGS"
+    /** Nama aksi halaman detail akses Jangan Ganggu per aplikasi (tidak ada konstantanya di SDK publik). */
+    private const val ACTION_DETAIL = "android.settings.NOTIFICATION_POLICY_ACCESS_DETAIL_SETTINGS"
 
     fun open(context: Context) {
         val detail = Intent(

@@ -10,7 +10,7 @@ class ShellParsersTest {
     @Test
     fun cpuPercentFromTwoProcStatReads() {
         val a = ShellParsers.parseProcStat("cpu  100 0 100 800 0 0 0 0 0 0")!!
-        val b = ShellParsers.parseProcStat("cpu  200 0 200 1000 0 0 0 0 0 0")!!
+        val b = ShellParsers.parseProcStat("cpu  250 0 250 1000 0 0 0 0 0 0")!!
         // selisih total = 500, idle = 200 -> terpakai 300/500 = 60%
         assertEquals(60, ShellParsers.cpuPercent(a, b))
     }

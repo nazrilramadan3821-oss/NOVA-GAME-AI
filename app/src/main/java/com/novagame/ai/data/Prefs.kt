@@ -26,6 +26,21 @@ class Prefs(context: Context) {
         get() = sp.getBoolean("animations", true)
         set(value) = sp.edit().putBoolean("animations", value).apply()
 
+    /** Pilihan sisi widget mini; lihat [DockMode]. */
+    var miniSideMode: DockMode
+        get() = DockMode.fromName(sp.getString("mini_mode", null))
+        set(value) = sp.edit().putString("mini_mode", value.name).apply()
+
+    /** Sisi terakhir tempat widget mini menempel. */
+    var miniSide: DockSide
+        get() = DockSide.fromName(sp.getString("mini_side", null))
+        set(value) = sp.edit().putString("mini_side", value.name).apply()
+
+    /** Posisi vertikal terakhir widget mini, pecahan 0..1 dari tinggi layar. */
+    var miniYFraction: Float
+        get() = sp.getFloat("mini_y", DockMath.DEFAULT_Y_FRACTION)
+        set(value) = sp.edit().putFloat("mini_y", value).apply()
+
     var activeProfileId: String?
         get() = sp.getString("active_profile", null)
         set(value) = sp.edit().putString("active_profile", value).apply()

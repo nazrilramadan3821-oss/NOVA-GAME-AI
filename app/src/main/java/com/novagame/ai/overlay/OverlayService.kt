@@ -1,15 +1,19 @@
 package com.novagame.ai.overlay
 
+import android.animation.ValueAnimator
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
 import android.app.Service
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.content.pm.ServiceInfo
 import android.content.res.Configuration
 import android.graphics.PixelFormat
+import android.graphics.Rect
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.graphics.drawable.Icon
@@ -28,6 +32,7 @@ import android.view.View
 import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.view.WindowManager
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
@@ -38,8 +43,15 @@ import com.novagame.ai.advice.ThermalLabels
 import com.novagame.ai.ai.AiAssistant
 import com.novagame.ai.ai.LocalRuleAssistant
 import com.novagame.ai.chat.ChatActivity
+import com.novagame.ai.data.DockMath
+import com.novagame.ai.data.DockSide
 import com.novagame.ai.data.GameProfile
 import com.novagame.ai.data.Prefs
+import com.novagame.ai.monitor.DataStatus
+import com.novagame.ai.monitor.DeviceInfo
+import com.novagame.ai.monitor.Metric
+import com.novagame.ai.monitor.MetricFormatter
+import com.novagame.ai.monitor.MetricMath
 import com.novagame.ai.monitor.PerfSample
 import com.novagame.ai.monitor.SampleHistory
 import com.novagame.ai.monitor.SystemMonitor
@@ -51,11 +63,12 @@ import com.novagame.ai.util.dp
 import java.util.Locale
 
 /**
- * Foreground service Gaming Mode: bubble mengambang + panel bertab (Monitor / Alat / AI)
+ * Foreground service Gaming Mode: widget mini di tepi layar + panel bertab (Monitor / Alat / AI)
  * di atas aplikasi lain. Sampling statistik SISTEM berjalan di thread terpisah.
  *
- * Catatan jujur: beban CPU/GPU dan FPS game tidak dapat dibaca aplikasi biasa,
- * jadi yang ditampilkan adalah RAM sistem dan suhu baterai (data asli).
+ * Catatan jujur: beban CPU/GPU dan FPS game tidak dapat dibaca aplikasi biasa. Tanpa Shizuku
+ * yang tampil hanya RAM, suhu baterai, dan info perangkat; sisanya berlabel N/A.
+ * Setiap angka di strip diberi status ACTUAL / ESTIMATED / N/A (lihat MetricFormatter).
  */
 class OverlayService : Service() {
 
@@ -65,11 +78,13 @@ class OverlayService : Service() {
         private const val CHANNEL_ID = "nova_monitor"
         private const val NOTIF_ID = 1001
         private const val INTERVAL_OPEN_MS = 2000L
-        private const val INTERVAL_CLOSED_MS = 5000L
+        private const val INTERVAL_CLOSED_MS = 3000L
+        private const val STALE_CHECK_MS = 3000L
         private const val DEFAULT_ACCENT = 0xFF00E5FF.toInt()
         private const val ORANGE = 0xFFFFA726.toInt()
         private const val RED = 0xFFFF5252.toInt()
         private const val GRAY = 0xFF9AA7B5.toInt()
+        private const val GREEN = 0xFF66BB6A.toInt()
         private const val WHITE = 0xFFFFFFFF.toInt()
 
         @Volatile
@@ -87,26 +102,41 @@ class OverlayService : Service() {
     private var accent = DEFAULT_ACCENT
     private var bgAlpha = 0xE6
 
-    // Bubble
-    private var bubbleView: TextView? = null
+    // Widget mini (saat panel diperkecil): persegi panjang pipih yang menempel di tepi layar.
+    private var bubbleView: LinearLayout? = null
     private var bubbleParams: WindowManager.LayoutParams? = null
+    private var miniFps: TextView? = null
+    private var miniRam: TextView? = null
+    private var miniSide = DockSide.RIGHT
 
     // Panel
     private var panelView: LinearLayout? = null
     private var panelParams: WindowManager.LayoutParams? = null
     private var panelClosing = false
+    @Volatile
     private var hiddenAll = false
     private var currentTab = 0
-    private var tabLabels: List<TextView> = emptyList()
+    private var tabLabels: List<ImageView> = emptyList()
     private var tabContents: List<View> = emptyList()
 
-    private var ramGauge: ArcGaugeView? = null
-    private var tempGauge: ArcGaugeView? = null
     private var durationValue: TextView? = null
     private var batteryValue: TextView? = null
     private var thermalText: TextView? = null
     private var perfLine: TextView? = null
     private var perfHint: TextView? = null
+    private var deviceLine: TextView? = null
+    private var stripBox: LinearLayout? = null
+    private var stripValues: List<TextView> = emptyList()
+    private var stripStatuses: List<TextView> = emptyList()
+    private var stripMetrics: List<Metric> = emptyList()
+    private var stripBars: List<NeonBarView?> = emptyList()
+    private var fpsRing: ArcGaugeView? = null
+    private var batteryBar: NeonBarView? = null
+    private var monitorBatteryValue: TextView? = null
+    private var monitorBatteryBar: NeonBarView? = null
+    private var detailRows: List<View> = emptyList()
+    private var actionResult: TextView? = null
+    private var selectedCell = -1
     private var trendText: TextView? = null
     private var tipText: TextView? = null
     private var graph: SparklineView? = null
@@ -126,11 +156,60 @@ class OverlayService : Service() {
     @Volatile
     private var panelOpen = true
 
-    private val sampleTask = object : Runnable {
+    /** true saat layar mati: sampling dihentikan total sampai layar menyala lagi. */
+    @Volatile
+    private var paused = false
+
+    private val screenReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            when (intent?.action) {
+                Intent.ACTION_SCREEN_OFF -> {
+                    paused = true
+                    workerHandler?.removeCallbacks(sampleTask)
+                    workerHandler?.post { monitor?.onPause() }
+                }
+                Intent.ACTION_SCREEN_ON -> if (paused && isRunning) {
+                    paused = false
+                    workerHandler?.removeCallbacks(sampleTask)
+                    workerHandler?.post(sampleTask)
+                }
+            }
+        }
+    }
+
+    /** Jika sampel terakhir sudah basi, strip dikosongkan: nilai lama tidak boleh tampil sebagai aktual. */
+    private val staleTask = object : Runnable {
         override fun run() {
             if (!isRunning) return
+            val last = lastSample
+            val interval = if (panelOpen) INTERVAL_OPEN_MS else INTERVAL_CLOSED_MS
+            if (last != null && !paused && !MetricMath.isFresh(last.timeMs, System.currentTimeMillis(), interval)) {
+                miniFps?.apply { text = "–"; setTextColor(GRAY) }
+                miniRam?.apply { text = "–"; setTextColor(GRAY) }
+            }
+            if (panelView != null && !paused && last != null &&
+                !MetricMath.isFresh(last.timeMs, System.currentTimeMillis(), interval)
+            ) {
+                renderStrip(MetricFormatter.stale())
+                perfHint?.text = "Data belum diperbarui"
+                batteryValue?.text = "–"
+                batteryBar?.set(0f, GRAY)
+                monitorBatteryValue?.text = "–"
+                monitorBatteryBar?.set(0f, GRAY)
+                thermalText?.text = "Thermal: data belum diperbarui"
+            }
+            uiHandler.postDelayed(this, STALE_CHECK_MS)
+        }
+    }
+
+    private val sampleTask = object : Runnable {
+        override fun run() {
+            if (!isRunning || paused) return
+            // Pembacaan Shizuku (FPS/CPU/GPU) berjalan selama panel atau widget mini terlihat.
+            val withShell = !hiddenAll
             val sample = try {
-                monitor?.sample()
+                if (!withShell) monitor?.onShellSkipped()
+                monitor?.sample(withShell)
             } catch (_: Exception) {
                 null
             }
@@ -139,6 +218,7 @@ class OverlayService : Service() {
                 uiHandler.post {
                     if (isRunning) {
                         lastSample = sample
+                        renderMini(sample)
                         render(sample)
                     }
                 }
@@ -248,6 +328,17 @@ class OverlayService : Service() {
         worker = HandlerThread("nova-monitor").also { it.start() }
         workerHandler = Handler(worker!!.looper)
         workerHandler?.post(sampleTask)
+        uiHandler.postDelayed(staleTask, STALE_CHECK_MS)
+
+        val screenFilter = IntentFilter().apply {
+            addAction(Intent.ACTION_SCREEN_OFF)
+            addAction(Intent.ACTION_SCREEN_ON)
+        }
+        if (Build.VERSION.SDK_INT >= 33) {
+            registerReceiver(screenReceiver, screenFilter, Context.RECEIVER_NOT_EXPORTED)
+        } else {
+            registerReceiver(screenReceiver, screenFilter)
+        }
     }
 
     private fun overlayParams(width: Int, height: Int) = WindowManager.LayoutParams(
@@ -263,7 +354,7 @@ class OverlayService : Service() {
 
     private fun screenBounds() = windowManager.currentWindowMetrics.bounds
 
-    private fun panelWidth(): Int = minOf(dp(300), screenBounds().width() - dp(16))
+    private fun panelWidth(): Int = minOf(dp(360), screenBounds().width() - dp(16))
 
     private fun roundBg(color: Int, radiusDp: Int, strokeColor: Int? = null) = GradientDrawable().apply {
         setColor(color)
@@ -277,31 +368,167 @@ class OverlayService : Service() {
         typeface = if (bold) Typeface.DEFAULT_BOLD else Typeface.DEFAULT
     }
 
-    // --------------------------------------------------------------- bubble
+    // ----------------------------------------------------------- widget mini
+
+    private fun miniWidth() = dp(148)
+    private fun miniHeight() = dp(34)
+    private fun miniMargin() = dp(8)
+
+    /** Bingkai neon bersudut miring; sisi yang menempel ke tepi layar tetap siku. */
+    private fun miniBackground(side: DockSide): NeonFrameDrawable {
+        val cut = dp(8).toFloat()
+        val left = side == DockSide.LEFT
+        return NeonFrameDrawable(
+            fillTop = (bgAlpha shl 24) or 0x0A1426,
+            fillBottom = (bgAlpha shl 24) or 0x030610,
+            neon = accent,
+            cutTl = if (left) 0f else cut,
+            cutTr = if (left) cut else 0f,
+            cutBr = if (left) cut else 0f,
+            cutBl = if (left) 0f else cut,
+            lineWidth = dp(1).toFloat() * 1.3f,
+            glowWidth = dp(3).toFloat()
+        )
+    }
+
+    private fun miniCell(title: String, sizeSp: Float, valueSink: (TextView) -> Unit): LinearLayout {
+        val cell = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+        }
+        cell.addView(label(7f, GRAY, bold = true).apply { text = title; setPadding(0, dp(3), dp(3), 0) })
+        val value = label(sizeSp, WHITE, bold = true).apply {
+            text = "–"
+            typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD_ITALIC)
+        }
+        valueSink(value)
+        cell.addView(value)
+        return cell
+    }
+
+    /** Sisi tempat widget berada: dipaksa oleh pengaturan, atau sisi terakhir yang tersimpan. */
+    private fun savedSide(): DockSide = when (prefs.miniSideMode) {
+        com.novagame.ai.data.DockMode.LEFT -> DockSide.LEFT
+        com.novagame.ai.data.DockMode.RIGHT -> DockSide.RIGHT
+        com.novagame.ai.data.DockMode.REMEMBER -> prefs.miniSide
+    }
+
+    /** Menaruh widget di posisi tersimpan (tepi layar + tinggi terakhir). */
+    private fun placeMini(lp: WindowManager.LayoutParams) {
+        val b = screenBounds()
+        miniSide = savedSide()
+        lp.x = DockMath.dockedX(miniSide, b.width(), lp.width)
+        lp.y = DockMath.yFromFraction(prefs.miniYFraction, b.height(), lp.height, miniMargin())
+    }
 
     private fun createBubble() {
-        val size = dp(46)
-        val bubble = TextView(this).apply {
-            text = "N"
-            textSize = 18f
-            setTextColor(accent)
-            typeface = Typeface.DEFAULT_BOLD
-            gravity = Gravity.CENTER
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                setColor(0xE6101826.toInt())
-                setStroke(dp(2), accent)
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(8), 0, dp(8), 0)
+        }
+        box.addView(
+            label(13f, 0xFF02121C.toInt(), bold = true).apply {
+                text = "N"
+                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD_ITALIC)
+                gravity = Gravity.CENTER
+                background = roundBg(accent, 4)
+            },
+            LinearLayout.LayoutParams(dp(20), dp(20)).apply { marginEnd = dp(5) }
+        )
+        box.addView(
+            miniCell("FPS", 16f) { miniFps = it },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1.25f)
+        )
+        box.addView(
+            miniCell("RAM", 12f) { miniRam = it },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        )
+
+        val lp = overlayParams(miniWidth(), miniHeight())
+        placeMini(lp)
+        box.background = miniBackground(miniSide)
+        attachDrag(box, lp, onTap = { togglePanel() }, onRelease = { dockMini(animate = true) })
+        bubbleView = box
+        bubbleParams = lp
+        windowManager.addView(box, lp)
+        // Tepi layar sering dipakai gestur Kembali; minta sistem tidak mengambil sentuhan di widget.
+        box.post {
+            try {
+                box.systemGestureExclusionRects = listOf(Rect(0, 0, box.width, box.height))
+            } catch (_: Exception) {
+                // tidak didukung
             }
         }
-        val lp = overlayParams(size, size).apply {
-            val bounds = screenBounds()
-            x = bounds.width() - size - dp(4)
-            y = bounds.height() / 3
+    }
+
+    /** Setelah dilepas: menempel ke tepi terdekat (atau sisi pilihan), lalu posisi disimpan. */
+    private fun dockMini(animate: Boolean) {
+        val box = bubbleView ?: return
+        val lp = bubbleParams ?: return
+        val b = screenBounds()
+        val side = DockMath.sideFor(prefs.miniSideMode, lp.x + lp.width / 2, b.width())
+        val targetX = DockMath.dockedX(side, b.width(), lp.width)
+        val targetY = DockMath.clampY(lp.y, b.height(), lp.height, miniMargin())
+        miniSide = side
+        prefs.miniSide = side
+        prefs.miniYFraction = DockMath.yToFraction(targetY, b.height(), lp.height, miniMargin())
+        box.background = miniBackground(side)
+        lp.y = targetY
+        if (!animate) {
+            lp.x = targetX
+            try {
+                windowManager.updateViewLayout(box, lp)
+            } catch (_: Exception) {
+                // sudah dilepas
+            }
+            return
         }
-        attachDrag(bubble, lp) { togglePanel() }
-        bubbleView = bubble
-        bubbleParams = lp
-        windowManager.addView(bubble, lp)
+        ValueAnimator.ofInt(lp.x, targetX).apply {
+            duration = 140
+            addUpdateListener {
+                if (!isRunning) return@addUpdateListener
+                lp.x = it.animatedValue as Int
+                try {
+                    windowManager.updateViewLayout(box, lp)
+                } catch (_: Exception) {
+                    // sudah dilepas
+                }
+            }
+            start()
+        }
+    }
+
+    private fun renderMini(sample: PerfSample) {
+        val fps = MetricFormatter.fps(sample)
+        miniFps?.apply {
+            text = if (fps.status == DataStatus.ESTIMATED) "~${fps.value}" else fps.value
+            setTextColor(
+                when (fps.status) {
+                    DataStatus.ACTUAL -> {
+                        val v = fps.value.toFloatOrNull()
+                        when {
+                            v == null -> WHITE
+                            v >= 50f -> accent
+                            v >= 30f -> ORANGE
+                            else -> RED
+                        }
+                    }
+                    DataStatus.ESTIMATED -> ORANGE
+                    DataStatus.NA -> GRAY
+                }
+            )
+        }
+        miniRam?.apply {
+            if (sample.ramTotalMb > 0) {
+                val ram = sample.ramUsedPercent
+                text = "$ram%"
+                setTextColor(levelColor(ram.toFloat(), 70f, 85f))
+            } else {
+                text = "–"
+                setTextColor(GRAY)
+            }
+        }
     }
 
     private fun togglePanel() {
@@ -318,10 +545,9 @@ class OverlayService : Service() {
         val width = panelWidth()
         val bounds = screenBounds()
         val lp = overlayParams(width, WindowManager.LayoutParams.WRAP_CONTENT).apply {
-            // Posisi awal: sisi kanan atas, seperti panel game turbo.
-            val bubbleLp = bubbleParams
-            x = (bubbleLp?.x ?: (bounds.width() - width)) + dp(46) - width
-            y = bubbleLp?.y ?: dp(16)
+            // Panel terbuka di sisi tempat widget mini berada, sejajar dengan tinggi widget.
+            x = if (miniSide == DockSide.LEFT) dp(4) else bounds.width() - width - dp(4)
+            y = bubbleParams?.y ?: dp(16)
         }
         val panel = buildPanel()
         panelView = panel
@@ -348,12 +574,12 @@ class OverlayService : Service() {
         if (panelClosing) return
         panelOpen = false
 
-        // Bubble muncul di sudut tempat panel berada.
-        val lp = panelParams
+        // Widget mini kembali ke posisi terakhir yang tersimpan (pengaturan sisi ikut berlaku).
         val bLp = bubbleParams
-        if (lp != null && bLp != null) {
-            bLp.x = lp.x + lp.width - dp(46)
-            bLp.y = lp.y
+        val mini = bubbleView
+        if (bLp != null && mini != null) {
+            placeMini(bLp)
+            mini.background = miniBackground(miniSide)
         }
 
         if (animate) {
@@ -381,8 +607,13 @@ class OverlayService : Service() {
         panelView = null
         panelParams = null
         panelClosing = false
-        ramGauge = null
-        tempGauge = null
+        fpsRing = null
+        batteryBar = null
+        monitorBatteryValue = null
+        monitorBatteryBar = null
+        detailRows = emptyList()
+        actionResult = null
+        stripBars = emptyList()
         durationValue = null
         batteryValue = null
         thermalText = null
@@ -424,64 +655,97 @@ class OverlayService : Service() {
     }
 
     private fun buildPanel(): LinearLayout {
-        val pad = dp(10)
+        val pad = dp(8)
+        val cut = dp(10).toFloat()
         val panel = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
+            orientation = LinearLayout.HORIZONTAL
             setPadding(pad, pad, pad, pad)
-            // Cukup pekat agar tulisan terbaca di atas game, tetap sedikit tembus pandang.
-            background = roundBg((bgAlpha shl 24) or 0x101826, 14, accent)
+            background = NeonFrameDrawable(
+                fillTop = (bgAlpha shl 24) or 0x0B1630,
+                fillBottom = (bgAlpha shl 24) or 0x03060F,
+                neon = accent,
+                cutTl = cut, cutTr = 0f, cutBr = cut, cutBl = 0f,
+                lineWidth = dp(1).toFloat() * 1.4f,
+                glowWidth = dp(4).toFloat()
+            )
         }
 
-        // Header: judul + perkecil ke bubble + hentikan
+        val tabs = mutableListOf<Triple<Int, String, View>>()
+        tabs += Triple(R.drawable.ic_home, "Monitor", buildMonitorTab())
+        tabs += Triple(R.drawable.ic_chip, "Detail", buildDetailTab())
+        if (prefs.showToolsTab) tabs += Triple(R.drawable.ic_gamepad, "Alat", buildToolsTab())
+        if (prefs.showAiTab) tabs += Triple(R.drawable.ic_wand, "AI", buildAiTab())
+
+        // Rel ikon di kiri
+        val rail = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(0, 0, dp(6), 0)
+        }
+        tabLabels = tabs.mapIndexed { index, (icon, name, _) ->
+            ImageView(this).apply {
+                setImageResource(icon)
+                scaleType = ImageView.ScaleType.CENTER_INSIDE
+                setPadding(dp(8), dp(8), dp(8), dp(8))
+                contentDescription = name
+                setOnClickListener { selectTab(index) }
+            }.also {
+                rail.addView(
+                    it,
+                    LinearLayout.LayoutParams(dp(36), dp(36)).apply { bottomMargin = dp(4) }
+                )
+            }
+        }
+        rail.addView(
+            ImageView(this).apply {
+                setImageResource(R.drawable.ic_settings)
+                scaleType = ImageView.ScaleType.CENTER_INSIDE
+                setPadding(dp(8), dp(8), dp(8), dp(8))
+                setColorFilter(GRAY)
+                contentDescription = "Buka NOVA"
+                setOnClickListener { launchSettings(Intent(this@OverlayService, MainActivity::class.java)) }
+            },
+            LinearLayout.LayoutParams(dp(36), dp(36))
+        )
+        panel.addView(rail, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+
+        val body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+
+        // Header: judul + durasi sesi + perkecil ke widget mini + hentikan
         val header = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
         }
         header.addView(
             label(12f, accent, bold = true).apply {
-                text = profile?.let { "NOVA · ${it.name}" } ?: "NOVA GAME AI"
+                text = profile?.let { "NOVA · ${it.name}".uppercase() } ?: "NOVA GAME AI"
+                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD_ITALIC)
                 maxLines = 1
             },
             LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
         )
+        durationValue = label(10f, GRAY).apply { text = "0m"; setPadding(dp(6), 0, dp(2), 0) }
+        header.addView(durationValue)
         header.addView(label(16f, WHITE, bold = true).apply {
             text = "–"
             setPadding(dp(10), dp(2), dp(10), dp(2))
             setOnClickListener { closePanel(animate = prefs.animations) }
         })
-        header.addView(label(16f, WHITE, bold = true).apply {
+        header.addView(label(14f, WHITE, bold = true).apply {
             text = "✕"
-            setPadding(dp(10), dp(2), dp(4), dp(2))
+            setPadding(dp(8), dp(2), dp(2), dp(2))
             setOnClickListener { stopSelf() }
         })
-        panel.addView(header)
+        body.addView(header)
+        body.addView(View(this).apply { setBackgroundColor((accent and 0x00FFFFFF) or 0x44000000) },
+            LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(1)).apply {
+                topMargin = dp(3); bottomMargin = dp(5)
+            })
 
-        // Isi per tab
-        val tabs = mutableListOf<Pair<String, View>>()
-        tabs += "Monitor" to buildMonitorTab()
-        if (prefs.showToolsTab) tabs += "Alat" to buildToolsTab()
-        if (prefs.showAiTab) tabs += "AI" to buildAiTab()
+        tabContents = tabs.map { it.third }
+        tabContents.forEach { body.addView(it) }
+        panel.addView(body, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
 
-        if (tabs.size > 1) {
-            val bar = LinearLayout(this).apply {
-                orientation = LinearLayout.HORIZONTAL
-                setPadding(0, dp(4), 0, dp(6))
-            }
-            val labels = tabs.mapIndexed { index, (name, _) ->
-                label(11f, GRAY, bold = true).apply {
-                    text = name
-                    gravity = Gravity.CENTER
-                    setPadding(0, dp(5), 0, dp(5))
-                    setOnClickListener { selectTab(index) }
-                }.also {
-                    bar.addView(it, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
-                }
-            }
-            tabLabels = labels
-            panel.addView(bar)
-        }
-        tabContents = tabs.map { it.second }
-        tabContents.forEach { panel.addView(it) }
         currentTab = currentTab.coerceIn(0, tabContents.size - 1)
         selectTab(currentTab)
         return panel
@@ -491,8 +755,9 @@ class OverlayService : Service() {
         currentTab = index
         tabContents.forEachIndexed { i, view -> view.visibility = if (i == index) View.VISIBLE else View.GONE }
         tabLabels.forEachIndexed { i, tv ->
-            tv.setTextColor(if (i == index) accent else GRAY)
-            tv.background = if (i == index) roundBg(0x22FFFFFF, 8) else null
+            tv.setColorFilter(if (i == index) accent else GRAY)
+            tv.alpha = if (i == index) 1f else 0.65f
+            tv.background = if (i == index) roundBg(0x2200E5FF, 8, accent) else null
         }
         panelView?.post { panelView?.let { v -> panelParams?.let { clamp(v, it) } } }
     }
@@ -502,39 +767,54 @@ class OverlayService : Service() {
     private fun buildMonitorTab(): LinearLayout {
         val content = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
 
-        val compact = screenBounds().height() < dp(420)
-        val gaugeSize = if (compact) dp(62) else dp(76)
-        ramGauge = ArcGaugeView(this)
-        tempGauge = ArcGaugeView(this)
-        durationValue = label(16f, WHITE, bold = true).apply { text = "0m" }
-        batteryValue = label(16f, WHITE, bold = true).apply { text = "–" }
+        content.addView(buildStrip())
 
-        val gaugeRow = LinearLayout(this).apply {
+        // Tombol cepat: Boost (saran), Gaming (Jangan Ganggu), Mode (ganti tema profil)
+        val buttons = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(5), 0, 0)
         }
-        gaugeRow.addView(
-            infoColumn(durationValue!!, "Durasi sesi"),
-            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        )
-        gaugeRow.addView(ramGauge, LinearLayout.LayoutParams(gaugeSize, gaugeSize))
-        gaugeRow.addView(tempGauge, LinearLayout.LayoutParams(gaugeSize, gaugeSize))
-        gaugeRow.addView(
-            infoColumn(batteryValue!!, "Daya baterai tersisa"),
-            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
-        )
-        content.addView(gaugeRow)
+        fun quick(icon: Int, name: String, onClick: () -> Unit) {
+            val box = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER
+                setPadding(dp(2), dp(5), dp(2), dp(5))
+                background = roundBg(0x3300121F, 8, 0x5500E5FF)
+                setOnClickListener { onClick() }
+            }
+            box.addView(ImageView(this).apply {
+                setImageResource(icon)
+                setColorFilter(accent)
+            }, LinearLayout.LayoutParams(dp(20), dp(20)))
+            box.addView(label(9f, WHITE, bold = true).apply { text = name; gravity = Gravity.CENTER })
+            buttons.addView(box, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginStart = dp(3); marginEnd = dp(3)
+            })
+        }
+        quick(R.drawable.ic_rocket, "Boost") { boostAdvice() }
+        quick(R.drawable.ic_target, "Gaming") { toggleDnd() }
+        quick(R.drawable.ic_bolt, "Mode") { cycleMode() }
+        content.addView(buttons)
 
-        content.addView(label(9f, GRAY).apply {
-            text = "RAM = statistik sistem, bukan RAM game"
-            gravity = Gravity.CENTER
-        })
+        actionResult = label(9f, accent).apply { setPadding(0, dp(3), 0, 0); maxLines = 3 }
+        content.addView(actionResult)
+        return content
+    }
 
-        thermalText = label(11f, WHITE).apply { text = "Thermal: …"; setPadding(0, dp(6), 0, 0) }
+    /** Tab Detail: CPU, GPU, baterai, thermal, sumber data, grafik dan saran. */
+    private fun buildDetailTab(): LinearLayout {
+        val content = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        detailRows.forEach { content.addView(it) }
+
+        batteryValue = label(11f, WHITE, bold = true).apply { text = "–"; gravity = Gravity.END }
+        batteryBar = NeonBarView(this)
+        content.addView(metricRow("BATERAI", batteryValue!!, null, batteryBar!!))
+
+        thermalText = label(10f, WHITE).apply { text = "Thermal: …"; setPadding(0, dp(5), 0, 0) }
         content.addView(thermalText)
-        perfLine = label(11f, WHITE).apply { text = "FPS · CPU · GPU: tidak tersedia" }
+        perfLine = label(9f, WHITE).apply { text = "CPU: …" }
         content.addView(perfLine)
-        perfHint = label(9f, GRAY).apply { text = "Aktifkan Shizuku di aplikasi NOVA untuk FPS/CPU/GPU" }
+        perfHint = label(9f, GRAY).apply { text = "Ketuk baris CPU/GPU/RAM/SUHU atau ring FPS untuk melihat sumber datanya" }
         content.addView(perfHint)
 
         if (prefs.showGraph) {
@@ -542,16 +822,193 @@ class OverlayService : Service() {
             graph = g
             content.addView(
                 g,
-                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(28)).apply {
-                    topMargin = dp(6)
+                LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(22)).apply {
+                    topMargin = dp(4)
                 }
             )
         }
-        trendText = label(9f, GRAY)
-        content.addView(trendText)
-        tipText = label(10f, accent).apply { setPadding(0, dp(4), 0, 0) }
+        tipText = label(10f, accent).apply { setPadding(0, dp(3), 0, 0) }
         content.addView(tipText)
         return content
+    }
+
+    /** Boost: hanya saran + info RAM sistem. Android melarang aplikasi menutup aplikasi lain. */
+    private fun boostAdvice() {
+        val sample = lastSample
+        actionResult?.text = if (sample == null) {
+            "Data sistem belum siap, coba lagi sebentar."
+        } else {
+            val tips = Recommender.advise(sample.toSnapshot()).take(2).joinToString(" • ")
+            "RAM sistem ${sample.ramUsedPercent}% terpakai. $tips"
+        }
+    }
+
+    /** Mode: ganti tema warna profil aktif (disimpan), lalu bangun ulang tampilan. */
+    private fun cycleMode() {
+        val current = profile
+        if (current == null) {
+            actionResult?.text = "Pilih profil game di aplikasi NOVA untuk mengganti mode."
+            return
+        }
+        val next = current.withNextTheme()
+        prefs.saveProfiles(prefs.profiles().map { if (it.id == current.id) next else it })
+        profile = next
+        accent = next.theme.accent
+        val wasHidden = hiddenAll
+        removePanelNow()
+        bubbleView?.let {
+            try {
+                windowManager.removeView(it)
+            } catch (_: Exception) {
+                // sudah dilepas
+            }
+        }
+        bubbleView = null
+        bubbleParams = null
+        createBubble()
+        panelOpen = true
+        openPanel(animate = false)
+        hiddenAll = wasHidden
+        updateVisibility()
+        actionResult?.text = "Mode: tema ${next.theme.label}"
+    }
+
+    /** Satu baris metrik: nama kecil, nilai, badge status (opsional) dan batang neon. */
+    private fun metricRow(title: String, value: TextView, status: TextView?, bar: NeonBarView): LinearLayout {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, dp(2), 0, dp(2))
+        }
+        val top = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        top.addView(
+            label(9f, GRAY, bold = true).apply { text = title },
+            LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
+        )
+        if (status != null) {
+            status.setPadding(0, 0, dp(6), 0)
+            top.addView(status)
+        }
+        top.addView(value)
+        row.addView(top)
+        row.addView(bar, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, dp(4)).apply { topMargin = dp(1) })
+        return row
+    }
+
+    /**
+     * Blok utama: ring FPS besar di kiri, baris CPU / GPU / RAM / TEMP dengan batang neon di kanan.
+     * Urutan [stripValues]/[stripStatuses] tetap CPU, GPU, FPS, RAM, TEMP (sel FPS memakai ring).
+     */
+    private fun buildStrip(): LinearLayout {
+        val box = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        val compact = screenBounds().height() < dp(420)
+        val ringSize = if (compact) dp(82) else dp(96)
+
+        fun pick(index: Int): View.OnClickListener = View.OnClickListener {
+            selectedCell = if (selectedCell == index) -1 else index
+            lastSample
+                ?.takeIf { MetricMath.isFresh(it.timeMs, System.currentTimeMillis(), INTERVAL_CLOSED_MS) }
+                ?.let { render(it) }
+        }
+
+        // Ring FPS
+        val ringColumn = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            setOnClickListener(pick(2))
+        }
+        val ring = ArcGaugeView(this)
+        fpsRing = ring
+        ring.setGauge(0f, "–", "", "FPS", GRAY)
+        ringColumn.addView(ring, LinearLayout.LayoutParams(ringSize, ringSize))
+        val fpsStatus = label(8f, GRAY, bold = true).apply { text = DataStatus.NA.label; gravity = Gravity.CENTER }
+        ringColumn.addView(fpsStatus)
+        box.addView(ringColumn, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT).apply {
+            marginEnd = dp(8)
+        })
+
+        val rows = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        val values = MutableList(5) { label(11f, WHITE, bold = true).apply { text = "–"; gravity = Gravity.END } }
+        val statuses = MutableList(5) { label(8f, GRAY).apply { text = DataStatus.NA.label } }
+        val bars = MutableList<NeonBarView?>(5) { null }
+        val detail = mutableListOf<View>()
+        listOf("CPU" to 0, "GPU" to 1, "RAM" to 3, "SUHU" to 4).forEach { (title, index) ->
+            val bar = NeonBarView(this)
+            bars[index] = bar
+            val row = metricRow(title, values[index], statuses[index], bar)
+            row.setOnClickListener(pick(index))
+            if (index == 0 || index == 1) detail += row else rows.addView(row)
+        }
+        detailRows = detail
+
+        // Baris baterai ringkas di tab Monitor (nilai sama dengan tab Detail)
+        monitorBatteryValue = label(11f, WHITE, bold = true).apply { text = "–"; gravity = Gravity.END }
+        monitorBatteryBar = NeonBarView(this)
+        rows.addView(metricRow("BATERAI", monitorBatteryValue!!, null, monitorBatteryBar!!))
+        box.addView(rows, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
+
+        values[2] = label(11f, WHITE, bold = true) // tidak ditampilkan; nilai FPS ada di ring
+        statuses[2] = fpsStatus
+        stripBox = box
+        stripValues = values
+        stripStatuses = statuses
+        stripBars = bars
+        return box
+    }
+
+    private fun statusColor(status: DataStatus): Int = when (status) {
+        DataStatus.ACTUAL -> GREEN
+        DataStatus.ESTIMATED -> ORANGE
+        DataStatus.NA -> GRAY
+    }
+
+    /** Angka pertama dalam teks nilai ("38%", "36.2°") atau null bila tidak ada (N/A). */
+    private fun leadingNumber(text: String): Float? =
+        Regex("""\d+(\.\d+)?""").find(text)?.value?.toFloatOrNull()
+
+    private fun renderStrip(metrics: List<Metric>) {
+        stripMetrics = metrics
+        metrics.forEachIndexed { i, m ->
+            stripValues.getOrNull(i)?.apply {
+                text = m.value
+                setTextColor(if (m.status == DataStatus.NA) GRAY else WHITE)
+            }
+            stripStatuses.getOrNull(i)?.apply {
+                text = m.status.label
+                setTextColor(statusColor(m.status))
+            }
+            val number = if (m.status == DataStatus.NA) null else leadingNumber(m.value)
+            when (i) {
+                2 -> {
+                    val ring = fpsRing
+                    if (number == null) {
+                        ring?.setGauge(0f, "–", "", "FPS", GRAY)
+                    } else {
+                        val color = when {
+                            m.status == DataStatus.ESTIMATED -> ORANGE
+                            number >= 50f -> accent
+                            number >= 30f -> ORANGE
+                            else -> RED
+                        }
+                        val shown = (if (m.status == DataStatus.ESTIMATED) "~" else "") + number.toInt()
+                        ring?.setGauge(number / 60f, shown, "", "FPS", color)
+                    }
+                }
+                0, 1, 3 -> stripBars.getOrNull(i)?.set(
+                    (number ?: 0f) / 100f,
+                    if (number == null) GRAY else levelColor(number, 70f, 85f)
+                )
+                4 -> stripBars.getOrNull(i)?.set(
+                    ((number ?: 25f) - 25f) / 25f,
+                    if (number == null) GRAY else levelColor(number, 38f, 42f)
+                )
+            }
+        }
     }
 
     /** Kolom info di samping gauge: nilai besar + keterangan kecil. */
@@ -577,7 +1034,7 @@ class OverlayService : Service() {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER
             setPadding(dp(2), dp(6), dp(2), dp(6))
-            background = roundBg(0x33FFFFFF, 10)
+            background = roundBg(0x3300121F, 8, 0x5500E5FF)
             setOnClickListener { onClick() }
         }
         val iconView = label(18f, WHITE).apply { text = icon; gravity = Gravity.CENTER }
@@ -733,7 +1190,12 @@ class OverlayService : Service() {
         val manager = getSystemService(NotificationManager::class.java)
         if (!manager.isNotificationPolicyAccessGranted) {
             Toast.makeText(this, "Izinkan akses Jangan Ganggu untuk NOVA", Toast.LENGTH_LONG).show()
-            launchSettings(Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS))
+            launchSettings(
+                Intent(
+                    "android.settings.NOTIFICATION_POLICY_ACCESS_DETAIL_SETTINGS",
+                    Uri.parse("package:$packageName")
+                )
+            )
             return
         }
         val turnOn = !dndActive(manager)
@@ -749,7 +1211,7 @@ class OverlayService : Service() {
         if (dnd != null) {
             val manager = getSystemService(NotificationManager::class.java)
             val active = manager.isNotificationPolicyAccessGranted && dndActive(manager)
-            dnd.box.background = if (active) roundBg(0x6600E5FF, 10, accent) else roundBg(0x33FFFFFF, 10)
+            dnd.box.background = if (active) roundBg(0x6600E5FF, 8, accent) else roundBg(0x3300121F, 8, 0x5500E5FF)
         }
         recordTile?.let {
             val recording = RecordService.isRecording
@@ -794,7 +1256,12 @@ class OverlayService : Service() {
     // ---------------------------------------------------------------- drag
 
     /** Geser jendela overlay. Jika [onTap] diberikan, sentuhan singkat memanggilnya. */
-    private fun attachDrag(view: View, lp: WindowManager.LayoutParams, onTap: (() -> Unit)?) {
+    private fun attachDrag(
+        view: View,
+        lp: WindowManager.LayoutParams,
+        onTap: (() -> Unit)?,
+        onRelease: (() -> Unit)? = null
+    ) {
         val slop = ViewConfiguration.get(this).scaledTouchSlop
         view.setOnTouchListener(object : View.OnTouchListener {
             private var startX = 0
@@ -825,7 +1292,7 @@ class OverlayService : Service() {
                         return true
                     }
                     MotionEvent.ACTION_UP -> {
-                        if (!moved) onTap?.invoke()
+                        if (!moved) onTap?.invoke() else onRelease?.invoke()
                         return true
                     }
                 }
@@ -864,41 +1331,28 @@ class OverlayService : Service() {
         if (panelView == null) return
         updateToolTiles()
 
-        val ram = sample.ramUsedPercent
-        ramGauge?.setGauge(ram / 100f, ram.toString(), "%", "RAM", levelColor(ram.toFloat(), 70f, 85f))
-
-        val temp = sample.batteryTempC
-        if (temp != null) {
-            // Skala gauge suhu: 25°C (kosong) sampai 50°C (penuh).
-            tempGauge?.setGauge(
-                (temp - 25f) / 25f,
-                String.format(Locale.US, "%.1f", temp),
-                "°C",
-                "SUHU",
-                levelColor(temp, 38f, 42f)
-            )
-        } else {
-            tempGauge?.setGauge(0f, "–", "", "SUHU", GRAY)
-        }
-
         batteryValue?.text = sample.batteryPercent?.let { "$it%" } ?: "–"
+        val bat = sample.batteryPercent
+        val batColor = if (bat == null) GRAY else if (bat <= 20) RED else accent
+        batteryBar?.set((bat ?: 0) / 100f, batColor)
+        monitorBatteryValue?.text = batteryValue?.text
+        monitorBatteryBar?.set((bat ?: 0) / 100f, batColor)
         durationValue?.text = formatDuration(SystemClock.elapsedRealtime() - sessionStart)
 
         val headroom = sample.thermalHeadroom
         thermalText?.text = "Thermal: " + ThermalLabels.name(sample.thermalStatus) +
             (if (headroom != null) String.format(Locale.US, " (headroom %.2f)", headroom) else "")
 
-        val fpsPart = sample.fps?.let { "FPS ${Math.round(it)}" } ?: "FPS –"
-        val cpuPart = sample.cpuPercent?.let { "CPU $it%" } ?: "CPU –"
-        val gpuPart = sample.gpuPercent?.let { "GPU $it%" } ?: "GPU –"
-        perfLine?.text = "$fpsPart · $cpuPart · $gpuPart"
-        perfHint?.text = when {
-            !sample.shellActive -> "Aktifkan Shizuku di aplikasi NOVA untuk FPS/CPU/GPU"
-            sample.fps == null && sample.gpuPercent == null ->
-                "FPS butuh game terbuka; GPU tidak terbaca di HP ini (lihat Diagnostik)"
-            sample.fps == null -> "FPS butuh game terbuka (perkiraan dari SurfaceFlinger)"
-            sample.gpuPercent == null -> "GPU tidak terbaca di HP ini (lihat Diagnostik). FPS: perkiraan"
-            else -> "Via Shizuku. FPS = perkiraan dari SurfaceFlinger"
+        val metrics = MetricFormatter.strip(sample)
+        renderStrip(metrics)
+        perfLine?.text = MetricFormatter.cpuDetail(sample)
+        val picked = metrics.getOrNull(selectedCell)
+        perfHint?.text = if (picked != null) {
+            "${picked.title}: ${picked.detail}"
+        } else {
+            val gpu = sample.gpuRenderer?.let { "GPU: $it" } ?: "GPU: nama chip tidak terbaca"
+            val hz = sample.refreshRateHz?.let { String.format(Locale.US, " · Layar %.0f Hz (bukan FPS)", it) } ?: ""
+            gpu + hz
         }
 
         val samples = history.snapshot()
@@ -936,11 +1390,26 @@ class OverlayService : Service() {
             hiddenAll = wasHidden
             updateVisibility()
         }
-        bubbleView?.let { v -> bubbleParams?.let { v.post { clamp(v, it) } } }
+        bubbleView?.let { v ->
+            bubbleParams?.let { lp ->
+                placeMini(lp)
+                v.background = miniBackground(miniSide)
+                try {
+                    windowManager.updateViewLayout(v, lp)
+                } catch (_: Exception) {
+                    // sudah dilepas
+                }
+            }
+        }
     }
 
     override fun onDestroy() {
         isRunning = false
+        try {
+            unregisterReceiver(screenReceiver)
+        } catch (_: Exception) {
+            // belum terdaftar
+        }
         workerHandler?.removeCallbacksAndMessages(null)
         uiHandler.removeCallbacksAndMessages(null)
         worker?.quitSafely()

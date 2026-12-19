@@ -16,6 +16,13 @@
         android:name="android.permission.WRITE_SETTINGS"
         tools:ignore="ProtectedPermissions" />
 
+    <!-- Wajib agar NOVA muncul di daftar "Akses Jangan Ganggu"; tanpa ini tombol Jangan Ganggu tidak bisa diizinkan. -->
+    <uses-permission android:name="android.permission.ACCESS_NOTIFICATION_POLICY" />
+    <!-- Opsional: diberikan pengguna lewat ADB (pm grant) agar NOVA bisa membaca FPS lewat dumpsys tanpa Shizuku. -->
+    <uses-permission
+        android:name="android.permission.DUMP"
+        tools:ignore="ProtectedPermissions" />
+
     <!-- Visibilitas paket: daftar aplikasi launcher (pilih game) dan pengenalan suara. -->
     <queries>
         <intent>
@@ -36,7 +43,9 @@
 
         <activity
             android:name=".MainActivity"
-            android:exported="true">
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboard|keyboardHidden"
+            android:exported="true"
+            android:screenOrientation="sensorLandscape">
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
@@ -45,7 +54,8 @@
 
         <activity
             android:name=".PermissionsActivity"
-            android:exported="false" />
+            android:exported="false"
+            android:screenOrientation="sensorLandscape" />
 
         <activity
             android:name=".chat.ChatActivity"

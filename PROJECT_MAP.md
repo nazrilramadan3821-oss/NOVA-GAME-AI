@@ -9,7 +9,7 @@ Terakhir diverifikasi terhadap repo: commit `70f9130` (build 4, Gaming Mode). St
 - UI dibangun lewat kode (View programatik), tanpa AndroidX/Compose, tanpa dependency runtime. Satu dependency tes: `junit:junit:4.13.2`.
 - Package / applicationId: `com.novagame.ai`.
 
-## 2. Struktur (sebelum Gaming Mode; berkas baru ada di bagian 10)
+## 2. Struktur (diperbarui untuk UI dashboard gaming futuristik horizontal)
 ```
 .github/workflows/build-apk.yml   CI: tes + assembleDebug + artifact + GitHub Releases
 keystore/nova-debug.jks           tanda tangan tetap agar APK bisa di-update (jangan diubah)

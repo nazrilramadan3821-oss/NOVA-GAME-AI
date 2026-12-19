@@ -37,6 +37,7 @@ import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
 import com.novagame.ai.access.DumpAccess
+import com.novagame.ai.access.DumpActivator
 import com.novagame.ai.access.PrivilegedShell
 import com.novagame.ai.advice.Recommender
 import com.novagame.ai.advice.ThermalLabels
@@ -118,6 +119,7 @@ class MainActivity : Activity() {
     private lateinit var shizukuStatus: TextView
     private lateinit var dumpStatus: TextView
     private lateinit var diagView: TextView
+    private val activateButtons = mutableListOf<Button>()
 
     // Sampling data nyata selama layar ini terlihat
     private var worker: HandlerThread? = null
@@ -279,6 +281,7 @@ class MainActivity : Activity() {
             val cell = LinearLayout(this).apply {
                 orientation = LinearLayout.HORIZONTAL
                 gravity = Gravity.CENTER
+                if (title == "FPS") setOnClickListener { activateFps() }
             }
             cell.addView(plain(icon, 16f, WHITE).apply { setPadding(0, 0, dp(5), 0) })
             val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -636,6 +639,14 @@ class MainActivity : Activity() {
     private fun buildStatsPage(): View {
         val col = column()
         col.addView(text("Stats & Info (data nyata)", 16f, ACCENT, bold = true))
+        col.addView(
+            text(
+                "FPS game tidak bisa dibaca aplikasi biasa. Tombol ini memandu Anda mengaktifkannya " +
+                    "langkah demi langkah; tidak perlu perintah atau komputer.",
+                11f, GRAY
+            )
+        )
+        col.addView(newActivateButton())
         statsText = text("Menunggu data…", 12f, WHITE)
         col.addView(statsText)
         col.addView(button("Diagnostik FPS/CPU/GPU") { runDiagnostic() })
@@ -699,6 +710,7 @@ class MainActivity : Activity() {
         col.addView(text("Alternatif: izin DUMP (hanya FPS)", 16f, ACCENT, bold = true))
         dumpStatus = text("", 13f, WHITE)
         col.addView(dumpStatus)
+        col.addView(newActivateButton())
         col.addView(
             text(
                 "Tanpa Shizuku, FPS tetap bisa dibaca jika izin DUMP diberikan sekali lewat ADB. " +
@@ -851,7 +863,96 @@ class MainActivity : Activity() {
         refreshAccessStatus()
     }
 
+    private fun newActivateButton(): Button =
+        button("⚡ Aktifkan FPS") { activateFps() }.also { activateButtons += it }
+
+    private fun activateLabel(): String =
+        if (DumpAccess.isGranted(this)) "✔ FPS aktif (izin DUMP)" else "⚡ Aktifkan FPS"
+
+    private fun activateFps() {
+        when (DumpActivator.nextStep(DumpAccess.isGranted(this), ShizukuBridge.state(this))) {
+            DumpActivator.Step.DONE -> Toast.makeText(
+                this, "Izin FPS sudah aktif. Buka game lalu tekan Mulai Sekarang.", Toast.LENGTH_LONG
+            ).show()
+            DumpActivator.Step.INSTALL_SHIZUKU -> showInstallShizukuDialog()
+            DumpActivator.Step.START_SHIZUKU -> showStartShizukuDialog()
+            DumpActivator.Step.GRANT_SHIZUKU -> requestShizuku()
+            DumpActivator.Step.WAIT -> Toast.makeText(
+                this, "Menghubungkan ke Shizuku… tekan lagi dalam 2 detik.", Toast.LENGTH_SHORT
+            ).show()
+            DumpActivator.Step.READY_TO_GRANT -> grantDumpNow()
+        }
+    }
+
+    private fun showInstallShizukuDialog() {
+        AlertDialog.Builder(this)
+            .setTitle("Langkah 1: Pasang Shizuku")
+            .setMessage(
+                "Android melarang aplikasi biasa membaca FPS game. Shizuku adalah aplikasi resmi dan gratis " +
+                    "yang memberi izin itu satu kali saja. NOVA hanya membaca statistik sistem; tidak menyentuh " +
+                    "memori atau file game.\n\nPasang Shizuku, lalu kembali ke sini dan tekan \"Aktifkan FPS\" lagi."
+            )
+            .setPositiveButton("Buka Play Store") { _, _ -> openShizuku() }
+            .setNeutralButton("Unduh dari GitHub") { _, _ ->
+                try {
+                    startActivity(
+                        Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/RikkaApps/Shizuku/releases"))
+                    )
+                } catch (_: Exception) {
+                    Toast.makeText(this, "Tidak ada aplikasi peramban", Toast.LENGTH_SHORT).show()
+                }
+            }
+            .setNegativeButton("Nanti", null)
+            .show()
+    }
+
+    private fun showStartShizukuDialog() {
+        AlertDialog.Builder(this)
+            .setTitle("Langkah 2: Jalankan Shizuku")
+            .setMessage(
+                "1) Aktifkan Opsi Pengembang: Pengaturan > Tentang ponsel > ketuk Nomor build 7 kali.\n" +
+                    "2) Di Opsi Pengembang aktifkan Debugging nirkabel (HP harus tersambung Wi-Fi).\n" +
+                    "3) Buka Shizuku, pilih \"Mulai lewat Debugging nirkabel\", lalu ikuti petunjuk pairing.\n" +
+                    "4) Setelah Shizuku berstatus berjalan, kembali ke NOVA dan tekan \"Aktifkan FPS\" lagi."
+            )
+            .setPositiveButton("Buka Shizuku") { _, _ -> openShizuku() }
+            .setNeutralButton("Buka Opsi Pengembang") { _, _ ->
+                try {
+                    startActivity(Intent(Settings.ACTION_APPLICATION_DEVELOPMENT_SETTINGS))
+                } catch (_: Exception) {
+                    startActivity(Intent(Settings.ACTION_SETTINGS))
+                }
+            }
+            .setNegativeButton("Nanti", null)
+            .show()
+    }
+
+    private fun grantDumpNow() {
+        Toast.makeText(this, "Mengaktifkan…", Toast.LENGTH_SHORT).show()
+        Thread {
+            val output = DumpActivator.grantViaShizuku(applicationContext)
+            runOnUiThread {
+                refreshAccessStatus()
+                val ok = DumpAccess.isGranted(this)
+                AlertDialog.Builder(this)
+                    .setTitle(if (ok) "FPS aktif" else "HP menolak izin DUMP")
+                    .setMessage(
+                        if (ok) {
+                            "Izin tersimpan dan tetap ada walau Shizuku dihentikan atau HP dihidupkan ulang. " +
+                                "Mulai ulang Gaming Mode, buka game, lalu lihat FPS di panel."
+                        } else {
+                            "Jawaban HP: ${output.ifEmpty { "(kosong)" }.take(300)}\n\n" +
+                                "Tidak apa-apa: selama Shizuku berjalan, FPS, CPU, dan GPU tetap terbaca lewat Shizuku."
+                        }
+                    )
+                    .setPositiveButton("OK", null)
+                    .show()
+            }
+        }.start()
+    }
+
     private fun refreshAccessStatus() {
+        activateButtons.forEach { it.text = activateLabel() }
         shizukuStatus.text = "Status Shizuku: " + ShizukuBridge.state(this).label
         dumpStatus.text = "Izin DUMP: " + if (DumpAccess.isGranted(this)) {
             "diberikan (FPS bisa dibaca tanpa Shizuku)"

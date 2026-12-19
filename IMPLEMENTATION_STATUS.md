@@ -109,3 +109,9 @@ Diubah: `AndroidManifest.xml` (izin DUMP), `MainActivity.kt` (bagian DUMP + diag
 - Memakai jendela overlay yang sama (`TYPE_APPLICATION_OVERLAY`, NOT_FOCUSABLE), jadi sentuhan di luar widget tetap sampai ke game. Meminta pengecualian gestur Kembali di area widget (`systemGestureExclusionRects`), dan memakai `DockMath` yang diuji unit.
 - Selama widget terlihat, pembacaan Shizuku/DUMP berjalan tiap 3 detik agar FPS tetap hidup; layar mati menghentikannya.
 - Belum diuji di HP: perilaku di dekat poni, ROM yang menahan overlay, dan di atas Free Fire.
+
+## Tombol "Aktifkan FPS" (pemandu izin DUMP)
+- Ada di Stats & Info, di Pengaturan, dan di sel FPS bar atas. Satu tombol, langkah berikutnya otomatis: pasang Shizuku, jalankan Shizuku (Debugging nirkabel), beri izin NOVA, lalu NOVA menjalankan sendiri `pm grant ... DUMP` lewat Shizuku.
+- Aplikasi tidak bisa memberi izin DUMP ke dirinya sendiri; harus ada Shizuku/ADB sekali. Setelah diberikan, izin DUMP tetap ada walau Shizuku dihentikan atau HP restart, dan FPS tetap terbaca (CPU/GPU tetap butuh Shizuku).
+- Logika langkah: `access/DumpActivator.kt` (`nextStep` murni, ada tes).
+- Belum diuji di HP: respons `pm grant` di vivo/Funtouch bisa menolak; dialog akan menampilkan jawaban HP.

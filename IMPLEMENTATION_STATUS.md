@@ -115,3 +115,8 @@ Diubah: `AndroidManifest.xml` (izin DUMP), `MainActivity.kt` (bagian DUMP + diag
 - Aplikasi tidak bisa memberi izin DUMP ke dirinya sendiri; harus ada Shizuku/ADB sekali. Setelah diberikan, izin DUMP tetap ada walau Shizuku dihentikan atau HP restart, dan FPS tetap terbaca (CPU/GPU tetap butuh Shizuku).
 - Logika langkah: `access/DumpActivator.kt` (`nextStep` murni, ada tes).
 - Belum diuji di HP: respons `pm grant` di vivo/Funtouch bisa menolak; dialog akan menampilkan jawaban HP.
+
+## 14. Desain overlay ala gaming
+- Panel dalam game: bingkai neon bersudut miring (`NeonFrameDrawable`), rel ikon tab di kiri (Monitor/Alat/AI), ring FPS besar, baris CPU/GPU/RAM/SUHU/BATERAI dengan batang neon (`NeonBarView`) dan label ACTUAL/ESTIMATED/N/A tetap ada.
+- Widget mini: bingkai neon, badge "N", FPS besar (cyan ≥50, oranye 30–49, merah <30 untuk data ACTUAL; `~` oranye untuk ESTIMATED; abu-abu untuk N/A), RAM %.
+- Hanya tampilan yang berubah; logika data, docking, dan izin tidak diubah. Build hijau di GitHub Actions; belum diuji visual di HP.

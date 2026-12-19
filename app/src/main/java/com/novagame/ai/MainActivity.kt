@@ -55,6 +55,7 @@ import com.novagame.ai.monitor.ShellParsers
 import com.novagame.ai.monitor.ShellSampler
 import com.novagame.ai.monitor.SystemMonitor
 import com.novagame.ai.overlay.OverlayService
+import com.novagame.ai.shizuku.Diagnostics
 import com.novagame.ai.shizuku.ShizukuBridge
 import com.novagame.ai.ui.NovaOrbView
 import com.novagame.ai.util.dp
@@ -1008,43 +1009,21 @@ class MainActivity : Activity() {
         }
         diagView.text = "Mengukur…"
         val pkgFromProfile = prefs.activeProfile()?.packageId
+        val hz = DeviceInfo.refreshRateHz(applicationContext)
         Thread {
-            val out = StringBuilder()
-            fun section(title: String, command: String) {
-                val result = PrivilegedShell.run(applicationContext, command)?.trim().orEmpty()
-                out.appendLine("# $title")
-                out.appendLine(if (result.isEmpty()) "(kosong / tidak terbaca)" else result.take(900))
-                out.appendLine()
-            }
-            out.appendLine("Mode akses: " + if (mode == PrivilegedShell.Mode.DUMP) {
+            val header = "Mode akses: " + if (mode == PrivilegedShell.Mode.DUMP) {
                 "DUMP (hanya dumpsys; bagian CPU/GPU/perangkat akan kosong)"
             } else {
                 "Shizuku"
-            })
-            out.appendLine()
-            section("Perangkat", "getprop ro.product.model; getprop ro.board.platform; getprop ro.hardware")
-            section("CPU (/proc/stat)", "head -n 1 /proc/stat")
-            section("GPU (file yang terbaca)", ShellSampler.GPU_COMMAND)
-            section("Daftar devfreq", "ls /sys/class/devfreq 2>&1 | head -n 20")
-            val focus = PrivilegedShell.run(applicationContext, ShellSampler.FOCUS_COMMAND).orEmpty()
-            section("Fokus layar", ShellSampler.FOCUS_COMMAND)
-            val pkg = pkgFromProfile
-                ?: ShellParsers.parseFocusedPackage(focus)?.takeIf { it != packageName }
-            if (pkg != null) {
-                section("Layer SurfaceFlinger untuk $pkg", "dumpsys SurfaceFlinger --list | grep '$pkg'")
-                val layer = ShellParsers.pickLayerCandidates(
-                    PrivilegedShell.run(applicationContext, "dumpsys SurfaceFlinger --list").orEmpty(), pkg
-                ).firstOrNull()
-                if (layer != null && !layer.contains('\'')) {
-                    val fps = ShellParsers.parseFpsFromLatency(
-                        PrivilegedShell.run(applicationContext, "dumpsys SurfaceFlinger --latency '$layer'").orEmpty()
-                    )
-                    out.appendLine("# FPS layer pertama: " + (fps?.let { Math.round(it).toString() } ?: "tidak terbaca"))
-                }
-            } else {
-                out.appendLine("# Buka game dulu (atau pilih profil dengan package ID) untuk menguji FPS.")
+            } + "\n\n"
+            val report = try {
+                Diagnostics.build(
+                    { PrivilegedShell.run(applicationContext, it) }, pkgFromProfile, packageName, hz
+                )
+            } catch (e: Exception) {
+                "Diagnostik gagal: ${e.message}"
             }
-            runOnUiThread { diagView.text = out.toString() }
+            runOnUiThread { diagView.text = header + report }
         }.start()
     }
 

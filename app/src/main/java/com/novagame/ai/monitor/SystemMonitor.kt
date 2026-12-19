@@ -39,7 +39,13 @@ data class PerfSample(
     /** Nama chip GPU. BUKAN persentase pemakaian. */
     val gpuRenderer: String? = null,
     /** Refresh rate layar. BUKAN FPS game. */
-    val refreshRateHz: Float? = null
+    val refreshRateHz: Float? = null,
+    /** Metode pengukuran FPS ("SurfaceFlinger latency" / "timestats"); null jika FPS tidak tersedia. */
+    val fpsSource: String? = null,
+    /** Alasan diagnostik FPS tidak tersedia. */
+    val fpsReason: String? = null,
+    /** Alasan diagnostik GPU tidak tersedia. */
+    val gpuReason: String? = null
 ) {
     val ramUsedPercent: Int
         get() = if (ramTotalMb <= 0) 0 else (((ramTotalMb - ramAvailMb) * 100) / ramTotalMb).toInt()
@@ -100,6 +106,11 @@ class SystemMonitor(
         prevDirectCpu = null
         prevOwnCpuMs = Process.getElapsedCpuTime()
         prevOwnWallMs = SystemClock.elapsedRealtime()
+    }
+
+    /** Mematikan statistik yang diaktifkan sampler. Panggil dari thread latar belakang. */
+    fun shutdown() {
+        if (includeShell) shell.shutdown()
     }
 
     /** Panel tertutup: pembacaan shell dilewati, jadi baseline CPU perangkat harus diulang. */
@@ -198,7 +209,10 @@ class SystemMonitor(
             ownCpuPercent = sampleOwnCpu(),
             ownRamMb = DeviceInfo.ownRamMb(),
             gpuRenderer = GpuInfo.renderer(),
-            refreshRateHz = DeviceInfo.refreshRateHz(context)
+            refreshRateHz = DeviceInfo.refreshRateHz(context),
+            fpsSource = extra?.fpsSource,
+            fpsReason = extra?.fpsReason,
+            gpuReason = extra?.gpuReason
         )
     }
 }

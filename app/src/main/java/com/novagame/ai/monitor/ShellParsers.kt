@@ -70,6 +70,30 @@ object ShellParsers {
     }
 
     /**
+     * Keluaran `dumpsys SurfaceFlinger --timestats -dump`: pasangan "layerName = X" lalu
+     * "totalFrames = N" (kumulatif sejak statistik diaktifkan). totalFrames global (sebelum
+     * layerName pertama) diabaikan. Format mengikuti AOSP TimeStats; belum diverifikasi di
+     * semua perangkat, jadi parser longgar dan mengembalikan peta kosong jika tidak cocok.
+     */
+    fun parseTimeStats(text: String): Map<String, Long> {
+        val result = LinkedHashMap<String, Long>()
+        var current: String? = null
+        for (raw in text.lineSequence()) {
+            val line = raw.trim()
+            val layer = Regex("""^layerName\s*=\s*(.+)$""").find(line)
+            if (layer != null) {
+                current = layer.groupValues[1].trim()
+                continue
+            }
+            val frames = Regex("""^totalFrames\s*=\s*(\d+)""").find(line)
+            if (frames != null && current != null && !result.containsKey(current)) {
+                result[current] = frames.groupValues[1].toLong()
+            }
+        }
+        return result
+    }
+
+    /**
      * Beban GPU dari keluaran bergaya "== path\nisi" yang hanya mengenali format yang diketahui:
      * kgsl gpu_busy_percentage ("NN %"), kgsl gpubusy ("busy total"), dan devfreq load ("NN@freq").
      */

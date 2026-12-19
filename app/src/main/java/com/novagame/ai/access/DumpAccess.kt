@@ -20,7 +20,8 @@ object DumpAccess {
     const val GRANT_COMMAND = "adb shell pm grant com.novagame.ai android.permission.DUMP"
 
     private val allowed = Regex(
-        """^dumpsys (window|SurfaceFlinger --list|SurfaceFlinger --latency '[^']+')""" +
+        """^dumpsys (window|SurfaceFlinger --list|SurfaceFlinger --latency '[^']+'""" +
+            """|SurfaceFlinger --timestats (-enable|-disable|-dump -maxlayers \d{1,3}))""" +
             """( \| grep (mCurrentFocus|'[\w.]+'))?$"""
     )
 

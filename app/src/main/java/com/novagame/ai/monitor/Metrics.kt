@@ -64,7 +64,7 @@ object MetricFormatter {
             Metric(
                 "GPU", "–", DataStatus.NA,
                 if (s.dumpOnly) "Mode DUMP hanya memberi FPS; beban GPU butuh Shizuku.$renderer"
-                else if (s.shellActive) "Sumber beban GPU tidak terbaca di HP ini.$renderer"
+                else if (s.shellActive) "Tidak tersedia: ${s.gpuReason ?: "sumber beban GPU tidak terbaca di HP ini"}.$renderer"
                 else "Beban GPU dibatasi Android. $SHIZUKU_HINT.$renderer"
             )
         }
@@ -80,7 +80,11 @@ object MetricFormatter {
                 "FPS", Math.round(fps).toString(), DataStatus.ESTIMATED,
                 "Layer ditebak dari aplikasi yang sedang fokus; pilih game di profil agar lebih tepat"
             )
-            s.shellActive -> Metric("FPS", "–", DataStatus.NA, "Tidak ada layer game yang terbaca. Buka game dulu")
+            s.shellActive -> Metric(
+                "FPS", "–", DataStatus.NA,
+                "Tidak tersedia: " + (s.fpsReason ?: "tidak ada layer game yang terbaca. Buka game dulu") +
+                    (s.refreshRateHz?.let { ". Layar ${Math.round(it)} Hz bukan FPS game" } ?: "")
+            )
             else -> Metric("FPS", "–", DataStatus.NA, "FPS game lain tidak bisa dibaca aplikasi biasa. $SHIZUKU_HINT")
         }
     }

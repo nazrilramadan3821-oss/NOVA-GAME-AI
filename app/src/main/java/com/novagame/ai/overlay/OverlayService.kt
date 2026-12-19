@@ -1246,6 +1246,17 @@ class OverlayService : Service() {
         }
         panelView = null
         bubbleView = null
+        // Matikan timestats yang mungkin diaktifkan sampler (di thread terpisah, bukan main thread).
+        val oldMonitor = monitor
+        if (oldMonitor != null) {
+            Thread {
+                try {
+                    oldMonitor.shutdown()
+                } catch (_: Throwable) {
+                    // diabaikan
+                }
+            }.start()
+        }
         monitor = null
         stopForeground(STOP_FOREGROUND_REMOVE)
         super.onDestroy()

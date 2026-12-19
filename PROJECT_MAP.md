@@ -1,7 +1,7 @@
 # PROJECT_MAP — NOVA GAME AI
 
 Sumber utama informasi struktur proyek. Diperbarui hanya pada bagian yang berubah.
-Terakhir diverifikasi terhadap repo: commit `41258e5` (build 3), sebelum pengerjaan Gaming Mode.
+Terakhir diverifikasi terhadap repo: commit `70f9130` (build 4, Gaming Mode). Status fitur: lihat `IMPLEMENTATION_STATUS.md`.
 
 ## 1. Teknologi
 - Android native, Kotlin 1.9.24, AGP 8.5.2, Gradle 8.9 (dipasang oleh GitHub Actions, belum ada Gradle wrapper di repo), JDK 17.
@@ -9,7 +9,7 @@ Terakhir diverifikasi terhadap repo: commit `41258e5` (build 3), sebelum pengerj
 - UI dibangun lewat kode (View programatik), tanpa AndroidX/Compose, tanpa dependency runtime. Satu dependency tes: `junit:junit:4.13.2`.
 - Package / applicationId: `com.novagame.ai`.
 
-## 2. Struktur (sebelum Gaming Mode)
+## 2. Struktur (sebelum Gaming Mode; berkas baru ada di bagian 10)
 ```
 .github/workflows/build-apk.yml   CI: tes + assembleDebug + artifact + GitHub Releases
 keystore/nova-debug.jks           tanda tangan tetap agar APK bisa di-update (jangan diubah)
@@ -33,10 +33,10 @@ app/src/test/.../RecommenderTest.kt
 - State: `OverlayService.isRunning` (static volatile). Tidak ada navigasi/state management khusus.
 
 ## 4. Manifest dan izin (sebelum Gaming Mode)
-`SYSTEM_ALERT_WINDOW`, `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_SPECIAL_USE`, `POST_NOTIFICATIONS`.
+`SYSTEM_ALERT_WINDOW`, `FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_SPECIAL_USE`, `POST_NOTIFICATIONS`; ditambah di Gaming Mode: `FOREGROUND_SERVICE_MEDIA_PROJECTION`, `WRITE_SETTINGS`. Service baru: `RecordService` (mediaProjection), `NovaAccessibilityService`. Activity baru: `PermissionsActivity`, `ChatActivity`, `RecordPermissionActivity`.
 
 ## 5. API dan penyimpanan
-- Tidak ada jaringan, tidak ada API key. Belum ada penyimpanan (SharedPreferences baru ditambah di Gaming Mode).
+- Tidak ada jaringan, tidak ada API key. SharedPreferences lokal: `nova_prefs` (profil, pengaturan fitur) dan `nova_chat` (riwayat). Tanpa rahasia.
 
 ## 6. Fitur yang berfungsi (terverifikasi di HP pengguna, build 2–3)
 Overlay panel, gauge RAM/suhu baterai, thermal, tren, tombol Jangan Ganggu/Baterai/Layar, asisten lokal. Belum terverifikasi: tampil di atas Free Fire (menunggu jawaban pengguna).
@@ -63,6 +63,6 @@ Urutan (dependensi di dalam kurung):
 6. `MainActivity` (profil game, pengaturan fitur) + `PermissionsActivity` (izin dan petunjuk) (1, 2).
 7. Tes unit tambahan, push, verifikasi CI, `IMPLEMENTATION_STATUS.md`, perbarui peta ini.
 
-## 10. File yang diubah/dibuat untuk Gaming Mode
+## 10. File yang diubah/dibuat untuk Gaming Mode (SELESAI, build 4)
 Diubah: `AndroidManifest.xml`, `OverlayService.kt`, `MainActivity.kt`, `AiAssistant.kt`, `styles.xml`, `README.md`.
 Baru: `data/GameProfile.kt`, `data/Prefs.kt`, `tools/NovaAccessibilityService.kt`, `record/RecordService.kt`, `record/RecordPermissionActivity.kt`, `chat/ChatStore.kt`, `chat/ChatActivity.kt`, `PermissionsActivity.kt`, `res/xml/nova_accessibility.xml`, `res/values/strings.xml`, tes baru.

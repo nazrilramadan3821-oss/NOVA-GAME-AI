@@ -48,10 +48,13 @@ class LocalRuleAssistant : AiAssistant {
         return when {
             CHEAT_WORDS.any { q.contains(it) } -> CHEAT_REFUSAL
 
-            q.contains("fps") || q.contains("lag") || q.contains("patah") ->
-                "FPS game tidak dapat dibaca aplikasi ini tanpa akses khusus, jadi saya tidak menampilkan angka FPS. " +
-                    "Yang terbaca: RAM sistem ${snapshot.ramUsedPercent}%, suhu baterai $temp. " +
+            q.contains("fps") || q.contains("lag") || q.contains("patah") -> {
+                val fpsPart = snapshot.fps?.let {
+                    "FPS terukur sekitar ${Math.round(it)} (perkiraan dari SurfaceFlinger lewat Shizuku). "
+                } ?: "FPS game tidak tersedia (butuh Shizuku aktif dan game terbuka), jadi saya tidak menampilkan angka FPS. "
+                fpsPart + "Yang terbaca: RAM sistem ${snapshot.ramUsedPercent}%, suhu baterai $temp. " +
                     Recommender.advise(snapshot).first()
+            }
 
             q.contains("ram") || q.contains("memori") ->
                 "RAM sistem terpakai ${snapshot.ramUsedPercent}% (tersedia ${snapshot.ramAvailMb} MB dari ${snapshot.ramTotalMb} MB). " +

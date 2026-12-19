@@ -26,8 +26,12 @@ import com.novagame.ai.ai.LocalRuleAssistant
 import com.novagame.ai.chat.ChatActivity
 import com.novagame.ai.data.GameProfile
 import com.novagame.ai.data.Prefs
+import com.novagame.ai.monitor.ShellParsers
+import com.novagame.ai.monitor.ShellSampler
 import com.novagame.ai.monitor.SystemMonitor
 import com.novagame.ai.overlay.OverlayService
+import com.novagame.ai.shizuku.ShizukuBridge
+import rikka.shizuku.Shizuku
 import com.novagame.ai.util.dp
 import java.util.UUID
 
@@ -47,11 +51,21 @@ class MainActivity : Activity() {
     private lateinit var profilesBox: LinearLayout
     private lateinit var answerView: TextView
     private lateinit var questionInput: EditText
+    private lateinit var shizukuStatus: TextView
+    private lateinit var diagView: TextView
+
+    private val permissionListener = Shizuku.OnRequestPermissionResultListener { _, _ ->
+        runOnUiThread {
+            ShizukuBridge.ensureBound(applicationContext)
+            refreshStatus()
+        }
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         title = "NOVA GAME AI"
         prefs = Prefs(this)
+        ShizukuBridge.addPermissionListener(permissionListener)
 
         column = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -88,6 +102,30 @@ class MainActivity : Activity() {
         column.addView(toggle("Tab AI", prefs.showAiTab) { prefs.showAiTab = it })
         column.addView(toggle("Animasi buka/tutup", prefs.animations) { prefs.animations = it })
         column.addView(text("Perubahan berlaku saat panel dimulai ulang.", 10f, GRAY))
+
+        // Akses lanjutan (Shizuku)
+        column.addView(text("FPS, CPU, GPU (lewat Shizuku)", 16f, ACCENT, bold = true))
+        shizukuStatus = text("", 13f, WHITE)
+        column.addView(shizukuStatus)
+        column.addView(
+            text(
+                "Android tidak mengizinkan aplikasi biasa membaca ini. Shizuku (gratis, resmi) memberi NOVA " +
+                    "akses setara ADB atas izin Anda. Langkah: 1) pasang Shizuku. 2) Pengaturan > Opsi " +
+                    "pengembang > aktifkan Debugging nirkabel (HP harus tersambung Wi-Fi). 3) Di Shizuku, " +
+                    "pilih \"Mulai lewat Debugging nirkabel\" dan pasangkan. 4) Kembali ke sini, tekan " +
+                    "\"Beri izin NOVA\". Perlu diulang setiap HP restart. NOVA hanya membaca statistik " +
+                    "sistem; tidak menyentuh memori atau file game.",
+                11f, GRAY
+            )
+        )
+        column.addView(button("Buka / pasang Shizuku") { openShizuku() })
+        column.addView(button("Beri izin NOVA ke Shizuku") { requestShizuku() })
+        column.addView(button("Diagnostik FPS/CPU/GPU") { runDiagnostic() })
+        diagView = text("", 10f, GRAY).apply {
+            typeface = Typeface.MONOSPACE
+            setTextIsSelectable(true)
+        }
+        column.addView(diagView)
 
         // Optimasi aman
         column.addView(text("Optimasi aman (tanpa root)", 16f, ACCENT, bold = true))
@@ -147,6 +185,82 @@ class MainActivity : Activity() {
             "Profil aktif: $active\n" +
             "Versi: ${BuildConfig.VERSION_NAME} (build ${BuildConfig.VERSION_CODE})"
         toggleButton.text = if (running) "2. Hentikan Gaming Mode" else "2. Mulai Gaming Mode"
+
+        ShizukuBridge.ensureBound(applicationContext)
+        shizukuStatus.text = "Status Shizuku: " + ShizukuBridge.state(this).label
+    }
+
+    override fun onDestroy() {
+        ShizukuBridge.removePermissionListener(permissionListener)
+        super.onDestroy()
+    }
+
+    private fun openShizuku() {
+        val launch = packageManager.getLaunchIntentForPackage(ShizukuBridge.PACKAGE)
+        val intent = launch ?: Intent(
+            Intent.ACTION_VIEW,
+            Uri.parse("https://play.google.com/store/apps/details?id=${ShizukuBridge.PACKAGE}")
+        )
+        try {
+            startActivity(intent)
+        } catch (_: Exception) {
+            Toast.makeText(
+                this, "Cari \"Shizuku\" (pengembang RikkaApps) di Play Store atau GitHub", Toast.LENGTH_LONG
+            ).show()
+        }
+    }
+
+    private fun requestShizuku() {
+        if (!ShizukuBridge.requestPermission()) {
+            Toast.makeText(
+                this,
+                "Shizuku belum berjalan. Pasang dan jalankan Shizuku dulu (lihat langkah di atas).",
+                Toast.LENGTH_LONG
+            ).show()
+        }
+        statusView.postDelayed({ refreshStatus() }, 800)
+    }
+
+    private fun runDiagnostic() {
+        if (!ShizukuBridge.isReady()) {
+            diagView.text = "Shizuku belum siap: " + ShizukuBridge.state(this).label
+            ShizukuBridge.ensureBound(applicationContext)
+            return
+        }
+        diagView.text = "Mengukur…"
+        val pkgFromProfile = prefs.activeProfile()?.packageId
+        Thread {
+            val out = StringBuilder()
+            fun section(title: String, command: String) {
+                val result = ShizukuBridge.run(command)?.trim().orEmpty()
+                out.appendLine("# $title")
+                out.appendLine(if (result.isEmpty()) "(kosong / tidak terbaca)" else result.take(900))
+                out.appendLine()
+            }
+            section("Perangkat", "getprop ro.product.model; getprop ro.board.platform; getprop ro.hardware")
+            section("CPU (/proc/stat)", "head -n 1 /proc/stat")
+            section("GPU (file yang terbaca)", ShellSampler.GPU_COMMAND)
+            section("Daftar devfreq", "ls /sys/class/devfreq 2>&1 | head -n 20")
+            val focus = ShizukuBridge.run(ShellSampler.FOCUS_COMMAND).orEmpty()
+            section("Fokus layar", ShellSampler.FOCUS_COMMAND)
+            val pkg = pkgFromProfile
+                ?: ShellParsers.parseFocusedPackage(focus)?.takeIf { it != packageName }
+            if (pkg != null) {
+                section("Layer SurfaceFlinger untuk $pkg", "dumpsys SurfaceFlinger --list | grep '$pkg'")
+                val layer = ShellParsers.pickLayerCandidates(
+                    ShizukuBridge.run("dumpsys SurfaceFlinger --list").orEmpty(), pkg
+                ).firstOrNull()
+                if (layer != null && !layer.contains('\'')) {
+                    val fps = ShellParsers.parseFpsFromLatency(
+                        ShizukuBridge.run("dumpsys SurfaceFlinger --latency '$layer'").orEmpty()
+                    )
+                    out.appendLine("# FPS layer pertama: " + (fps?.let { Math.round(it).toString() } ?: "tidak terbaca"))
+                }
+            } else {
+                out.appendLine("# Buka game dulu (atau pilih profil dengan package ID) untuk menguji FPS.")
+            }
+            runOnUiThread { diagView.text = out.toString() }
+        }.start()
     }
 
     private fun togglePanel() {

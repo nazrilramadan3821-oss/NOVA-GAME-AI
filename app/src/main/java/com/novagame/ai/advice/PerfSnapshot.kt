@@ -11,7 +11,11 @@ data class PerfSnapshot(
     /** Suhu baterai dalam °C, null jika tidak tersedia. */
     val batteryTempC: Float?,
     /** Status thermal Android (0..6), null jika tidak tersedia. */
-    val thermalStatus: Int?
+    val thermalStatus: Int?,
+    /** FPS terukur lewat Shizuku, null jika tidak tersedia. */
+    val fps: Float? = null,
+    val cpuPercent: Int? = null,
+    val gpuPercent: Int? = null
 )
 
 object ThermalLabels {

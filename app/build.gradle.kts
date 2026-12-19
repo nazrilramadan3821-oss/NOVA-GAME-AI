@@ -24,6 +24,7 @@ android {
 
     buildFeatures {
         buildConfig = true
+        aidl = true
     }
 
     // Tanda pengenal (signing key) tetap. Default: keystore/nova-debug.jks di repo.
@@ -58,5 +59,9 @@ android {
 }
 
 dependencies {
+    // Shizuku: akses setara ADB atas izin pengguna (untuk FPS/CPU/GPU). Opsional saat runtime.
+    implementation("dev.rikka.shizuku:api:13.1.5")
+    implementation("dev.rikka.shizuku:provider:13.1.5")
+
     testImplementation("junit:junit:4.13.2")
 }

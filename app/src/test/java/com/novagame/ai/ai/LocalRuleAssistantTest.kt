@@ -19,7 +19,14 @@ class LocalRuleAssistantTest {
     @Test
     fun fpsQuestionAdmitsFpsUnavailable() {
         val answer = assistant.answer("fps saya berapa?", snapshot)
-        assertTrue(answer.contains("tidak dapat dibaca"))
+        assertTrue(answer.contains("tidak tersedia"))
+    }
+
+    @Test
+    fun fpsQuestionReportsMeasuredFpsWhenAvailable() {
+        val answer = assistant.answer("fps saya berapa?", snapshot.copy(fps = 58.4f))
+        assertTrue(answer.contains("58"))
+        assertTrue(answer.contains("perkiraan"))
     }
 
     @Test

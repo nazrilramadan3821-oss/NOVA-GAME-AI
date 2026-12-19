@@ -45,6 +45,7 @@ import com.novagame.ai.monitor.SampleHistory
 import com.novagame.ai.monitor.SystemMonitor
 import com.novagame.ai.record.RecordPermissionActivity
 import com.novagame.ai.record.RecordService
+import com.novagame.ai.shizuku.ShizukuBridge
 import com.novagame.ai.tools.NovaAccessibilityService
 import com.novagame.ai.util.dp
 import java.util.Locale
@@ -104,6 +105,8 @@ class OverlayService : Service() {
     private var durationValue: TextView? = null
     private var batteryValue: TextView? = null
     private var thermalText: TextView? = null
+    private var perfLine: TextView? = null
+    private var perfHint: TextView? = null
     private var trendText: TextView? = null
     private var tipText: TextView? = null
     private var graph: SparklineView? = null
@@ -228,7 +231,13 @@ class OverlayService : Service() {
         profile = prefs.activeProfile()
         accent = profile?.theme?.accent ?: DEFAULT_ACCENT
         bgAlpha = (profile?.opacityPercent ?: 90) * 255 / 100
-        monitor = SystemMonitor(applicationContext)
+        // FPS/CPU/GPU hanya terbaca jika Shizuku aktif dan NOVA sudah diberi izin.
+        monitor = SystemMonitor(
+            applicationContext,
+            includeShell = true,
+            gamePackage = { profile?.packageId }
+        )
+        ShizukuBridge.ensureBound(applicationContext)
         windowManager = getSystemService(Context.WINDOW_SERVICE) as WindowManager
 
         panelOpen = !(profile?.startCollapsed ?: false)
@@ -377,6 +386,8 @@ class OverlayService : Service() {
         durationValue = null
         batteryValue = null
         thermalText = null
+        perfLine = null
+        perfHint = null
         trendText = null
         tipText = null
         graph = null
@@ -521,7 +532,10 @@ class OverlayService : Service() {
 
         thermalText = label(11f, WHITE).apply { text = "Thermal: …"; setPadding(0, dp(6), 0, 0) }
         content.addView(thermalText)
-        content.addView(label(9f, GRAY).apply { text = "CPU/GPU: Tidak tersedia · FPS tidak tersedia" })
+        perfLine = label(11f, WHITE).apply { text = "FPS · CPU · GPU: tidak tersedia" }
+        content.addView(perfLine)
+        perfHint = label(9f, GRAY).apply { text = "Aktifkan Shizuku di aplikasi NOVA untuk FPS/CPU/GPU" }
+        content.addView(perfHint)
 
         if (prefs.showGraph) {
             val g = SparklineView(this)
@@ -873,6 +887,19 @@ class OverlayService : Service() {
         val headroom = sample.thermalHeadroom
         thermalText?.text = "Thermal: " + ThermalLabels.name(sample.thermalStatus) +
             (if (headroom != null) String.format(Locale.US, " (headroom %.2f)", headroom) else "")
+
+        val fpsPart = sample.fps?.let { "FPS ${Math.round(it)}" } ?: "FPS –"
+        val cpuPart = sample.cpuPercent?.let { "CPU $it%" } ?: "CPU –"
+        val gpuPart = sample.gpuPercent?.let { "GPU $it%" } ?: "GPU –"
+        perfLine?.text = "$fpsPart · $cpuPart · $gpuPart"
+        perfHint?.text = when {
+            !sample.shellActive -> "Aktifkan Shizuku di aplikasi NOVA untuk FPS/CPU/GPU"
+            sample.fps == null && sample.gpuPercent == null ->
+                "FPS butuh game terbuka; GPU tidak terbaca di HP ini (lihat Diagnostik)"
+            sample.fps == null -> "FPS butuh game terbuka (perkiraan dari SurfaceFlinger)"
+            sample.gpuPercent == null -> "GPU tidak terbaca di HP ini (lihat Diagnostik). FPS: perkiraan"
+            else -> "Via Shizuku. FPS = perkiraan dari SurfaceFlinger"
+        }
 
         val samples = history.snapshot()
         graph?.setValues(samples.map { it.ramUsedPercent.toFloat() })

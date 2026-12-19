@@ -7,6 +7,7 @@ import android.content.IntentFilter
 import android.os.BatteryManager
 import android.os.PowerManager
 import com.novagame.ai.advice.PerfSnapshot
+import com.novagame.ai.shizuku.ShizukuBridge
 
 data class PerfSample(
     val timeMs: Long,
@@ -16,7 +17,12 @@ data class PerfSample(
     val batteryPercent: Int?,
     val thermalStatus: Int?,
     /** 1.0 = batas throttling; null jika perangkat tidak mendukung. */
-    val thermalHeadroom: Float?
+    val thermalHeadroom: Float?,
+    /** Diisi hanya jika Shizuku aktif (lihat ShellSampler). */
+    val fps: Float? = null,
+    val cpuPercent: Int? = null,
+    val gpuPercent: Int? = null,
+    val shellActive: Boolean = false
 ) {
     val ramUsedPercent: Int
         get() = if (ramTotalMb <= 0) 0 else (((ramTotalMb - ramAvailMb) * 100) / ramTotalMb).toInt()
@@ -26,7 +32,10 @@ data class PerfSample(
         ramTotalMb = ramTotalMb,
         ramAvailMb = ramAvailMb,
         batteryTempC = batteryTempC,
-        thermalStatus = thermalStatus
+        thermalStatus = thermalStatus,
+        fps = fps,
+        cpuPercent = cpuPercent,
+        gpuPercent = gpuPercent
     )
 }
 
@@ -48,7 +57,15 @@ class SampleHistory(private val capacity: Int) {
  * Membaca statistik SISTEM memakai API Android resmi. Tidak ada nilai buatan:
  * data yang tidak tersedia dikembalikan sebagai null.
  */
-class SystemMonitor(private val context: Context) {
+class SystemMonitor(
+    private val context: Context,
+    /** true = ikut mengukur FPS/CPU/GPU lewat Shizuku. Hanya untuk thread latar belakang. */
+    private val includeShell: Boolean = false,
+    /** Paket game dari profil aktif; null = aplikasi yang sedang fokus. */
+    private val gamePackage: () -> String? = { null }
+) {
+
+    private val shell = ShellSampler { command -> ShizukuBridge.run(command) }
 
     private val activityManager =
         context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
@@ -91,6 +108,18 @@ class SystemMonitor(private val context: Context) {
             // tidak didukung perangkat
         }
 
+        var extra: ShellData? = null
+        if (includeShell) {
+            ShizukuBridge.ensureBound(context)
+            if (ShizukuBridge.isReady()) {
+                extra = try {
+                    shell.sample(gamePackage(), context.packageName)
+                } catch (_: Exception) {
+                    null
+                }
+            }
+        }
+
         return PerfSample(
             timeMs = System.currentTimeMillis(),
             ramTotalMb = mem.totalMem / mb,
@@ -98,7 +127,11 @@ class SystemMonitor(private val context: Context) {
             batteryTempC = tempC,
             batteryPercent = level,
             thermalStatus = thermalStatus,
-            thermalHeadroom = headroom
+            thermalHeadroom = headroom,
+            fps = extra?.fps,
+            cpuPercent = extra?.cpuPercent,
+            gpuPercent = extra?.gpuPercent,
+            shellActive = extra != null
         )
     }
 }

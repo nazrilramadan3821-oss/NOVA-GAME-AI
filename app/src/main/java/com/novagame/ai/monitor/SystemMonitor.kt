@@ -88,7 +88,8 @@ class SystemMonitor(
     private val gamePackage: () -> String? = { null }
 ) {
 
-    private val shell = ShellSampler { command -> PrivilegedShell.run(context, command) }
+    // Lambda dalam tanda kurung: ShellSampler punya parameter kedua (nowMs) dengan nilai bawaan.
+    private val shell = ShellSampler({ command -> PrivilegedShell.run(context, command) })
 
     private val activityManager =
         context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager

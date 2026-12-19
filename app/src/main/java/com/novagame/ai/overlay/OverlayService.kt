@@ -1001,7 +1001,7 @@ class OverlayService : Service() {
             Toast.makeText(this, "Izinkan akses Jangan Ganggu untuk NOVA", Toast.LENGTH_LONG).show()
             launchSettings(
                 Intent(
-                    Settings.ACTION_NOTIFICATION_POLICY_ACCESS_DETAIL_SETTINGS,
+                    com.novagame.ai.util.DndSettings.ACTION_DETAIL,
                     Uri.parse("package:$packageName")
                 )
             )

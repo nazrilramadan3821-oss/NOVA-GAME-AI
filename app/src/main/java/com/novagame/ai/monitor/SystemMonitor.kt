@@ -7,6 +7,9 @@ import android.content.IntentFilter
 import android.os.BatteryManager
 import android.os.PowerManager
 import com.novagame.ai.advice.PerfSnapshot
+import android.os.Process
+import android.os.SystemClock
+import com.novagame.ai.access.PrivilegedShell
 import com.novagame.ai.shizuku.ShizukuBridge
 
 data class PerfSample(
@@ -23,7 +26,20 @@ data class PerfSample(
     val cpuPercent: Int? = null,
     val gpuPercent: Int? = null,
     val shellActive: Boolean = false,
-    val refreshRateHz: Float = 0f
+    /** true = akses hanya lewat izin DUMP (cuma FPS); CPU/GPU butuh Shizuku. */
+    val dumpOnly: Boolean = false,
+    /** true = FPS memakai layer yang ditebak dari aplikasi fokus (bukan paket dari profil). */
+    val fpsEstimated: Boolean = false,
+    val cpuCores: Int = 1,
+    /** Frekuensi core tertinggi (MHz); null jika sysfs ditolak. */
+    val cpuMaxFreqMhz: Int? = null,
+    /** CPU proses NOVA sendiri (% kapasitas seluruh core). BUKAN CPU game. */
+    val ownCpuPercent: Int? = null,
+    val ownRamMb: Int? = null,
+    /** Nama chip GPU. BUKAN persentase pemakaian. */
+    val gpuRenderer: String? = null,
+    /** Refresh rate layar. BUKAN FPS game. */
+    val refreshRateHz: Float? = null
 ) {
     val ramUsedPercent: Int
         get() = if (ramTotalMb <= 0) 0 else (((ramTotalMb - ramAvailMb) * 100) / ramTotalMb).toInt()
@@ -66,14 +82,51 @@ class SystemMonitor(
     private val gamePackage: () -> String? = { null }
 ) {
 
-    private val shell = ShellSampler { command -> ShizukuBridge.run(command) }
+    private val shell = ShellSampler { command -> PrivilegedShell.run(context, command) }
 
     private val activityManager =
         context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
     private val powerManager =
         context.getSystemService(Context.POWER_SERVICE) as PowerManager
 
-    fun sample(): PerfSample {
+    private val cores = DeviceInfo.cpuCores()
+    private var prevOwnCpuMs = Process.getElapsedCpuTime()
+    private var prevOwnWallMs = SystemClock.elapsedRealtime()
+    private var prevDirectCpu: ShellParsers.CpuTimes? = null
+
+    /** Panggil saat pemantauan dijeda (layar mati, panel disembunyikan) agar selisih tidak menyesatkan. */
+    fun onPause() {
+        shell.reset()
+        prevDirectCpu = null
+        prevOwnCpuMs = Process.getElapsedCpuTime()
+        prevOwnWallMs = SystemClock.elapsedRealtime()
+    }
+
+    /** Panel tertutup: pembacaan shell dilewati, jadi baseline CPU perangkat harus diulang. */
+    fun onShellSkipped() {
+        shell.reset()
+        prevDirectCpu = null
+    }
+
+    private fun sampleOwnCpu(): Int? {
+        val cpuMs = Process.getElapsedCpuTime()
+        val wallMs = SystemClock.elapsedRealtime()
+        val pct = MetricMath.ownCpuPercent(cpuMs - prevOwnCpuMs, wallMs - prevOwnWallMs, cores)
+        prevOwnCpuMs = cpuMs
+        prevOwnWallMs = wallMs
+        return pct
+    }
+
+    /** Beban CPU perangkat lewat /proc/stat langsung; hampir selalu null (ditolak) pada Android 8+. */
+    private fun sampleDirectCpu(): Int? {
+        val cur = DeviceInfo.readProcStat() ?: return null
+        val prev = prevDirectCpu
+        prevDirectCpu = cur
+        return if (prev == null) null else ShellParsers.cpuPercent(prev, cur)
+    }
+
+    /** @param withShell false = lewati pembacaan Shizuku (panel tertutup) agar hemat baterai. */
+    fun sample(withShell: Boolean = includeShell): PerfSample {
         val mem = ActivityManager.MemoryInfo()
         activityManager.getMemoryInfo(mem)
         val mb = 1024L * 1024L
@@ -110,9 +163,11 @@ class SystemMonitor(
         }
 
         var extra: ShellData? = null
-        if (includeShell) {
+        var mode = PrivilegedShell.Mode.NONE
+        if (includeShell && withShell) {
             ShizukuBridge.ensureBound(context)
-            if (ShizukuBridge.isReady()) {
+            mode = PrivilegedShell.mode(context)
+            if (mode != PrivilegedShell.Mode.NONE) {
                 extra = try {
                     shell.sample(gamePackage(), context.packageName)
                 } catch (_: Exception) {
@@ -120,6 +175,9 @@ class SystemMonitor(
                 }
             }
         }
+
+        val directFreq = DeviceInfo.cpuMaxFreqMhz(cores)
+        val directCpu = sampleDirectCpu()
 
         return PerfSample(
             timeMs = System.currentTimeMillis(),
@@ -130,9 +188,17 @@ class SystemMonitor(
             thermalStatus = thermalStatus,
             thermalHeadroom = headroom,
             fps = extra?.fps,
-            cpuPercent = extra?.cpuPercent,
+            cpuPercent = directCpu ?: extra?.cpuPercent,
             gpuPercent = extra?.gpuPercent,
-            shellActive = extra != null
+            shellActive = extra != null,
+            dumpOnly = extra != null && mode == PrivilegedShell.Mode.DUMP,
+            fpsEstimated = extra != null && !extra.fromProfile,
+            cpuCores = cores,
+            cpuMaxFreqMhz = directFreq ?: extra?.cpuFreqMhz,
+            ownCpuPercent = sampleOwnCpu(),
+            ownRamMb = DeviceInfo.ownRamMb(),
+            gpuRenderer = GpuInfo.renderer(),
+            refreshRateHz = DeviceInfo.refreshRateHz(context)
         )
     }
 }

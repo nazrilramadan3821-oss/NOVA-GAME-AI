@@ -4,7 +4,10 @@ data class ShellData(
     val fps: Float?,
     val cpuPercent: Int?,
     val gpuPercent: Int?,
-    val gamePackage: String?
+    val gamePackage: String?,
+    /** true = paket game berasal dari profil; false = ditebak dari aplikasi yang sedang fokus. */
+    val fromProfile: Boolean = false,
+    val cpuFreqMhz: Int? = null
 )
 
 /**
@@ -19,6 +22,7 @@ class ShellSampler(private val run: (String) -> String?) {
                 "/sys/class/devfreq/*mali*/load /sys/class/devfreq/*gpu*/load " +
                 "/sys/kernel/gpu/gpu_busy /sys/kernel/ged/hal/gpu_utilization; do " +
                 "[ -r \"\$f\" ] && { echo \"== \$f\"; cat \"\$f\" 2>/dev/null; }; done"
+        const val CPU_FREQ_COMMAND = "cat /sys/devices/system/cpu/cpu*/cpufreq/scaling_cur_freq 2>/dev/null"
         const val FOCUS_COMMAND = "dumpsys window | grep mCurrentFocus"
     }
 
@@ -34,7 +38,13 @@ class ShellSampler(private val run: (String) -> String?) {
         val target = pkg ?: run(FOCUS_COMMAND)?.let { ShellParsers.parseFocusedPackage(it) }
             ?.takeIf { it != ownPackage }
         val fps = if (target != null) sampleFps(target) else null
-        return ShellData(fps, cpu, gpu, target)
+        val freq = run(CPU_FREQ_COMMAND)?.let { ShellParsers.parseCpuFreqMhz(it) }
+        return ShellData(fps, cpu, gpu, target, fromProfile = pkg != null, cpuFreqMhz = freq)
+    }
+
+    /** Dipanggil saat pengambilan sampel dijeda, agar selisih CPU tidak mencakup jeda panjang. */
+    fun reset() {
+        prevCpu = null
     }
 
     private fun sampleCpu(): Int? {

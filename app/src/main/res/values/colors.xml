@@ -8,4 +8,5 @@
     <color name="nova_neon_green">#00FF66</color>
     <color name="nova_panel_bg">#CC0F172A</color>
     <color name="nova_border">#3300E5FF</color>
+    <color name="nova_neon_blue_glow">#8000F3FF</color>
 </resources>

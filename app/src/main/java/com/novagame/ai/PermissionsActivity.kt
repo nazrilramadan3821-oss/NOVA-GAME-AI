@@ -60,7 +60,7 @@ class PermissionsActivity : Activity() {
 
         permission(
             "Tampil di atas aplikasi lain",
-            "Wajib untuk panel dan bubble di atas game.",
+            "Wajib untuk panel dan widget mini di atas game.",
             Settings.canDrawOverlays(this),
             "Buka pengaturan"
         ) {
@@ -118,8 +118,8 @@ class PermissionsActivity : Activity() {
         column.addView(
             text(
                 "1. Berikan izin overlay, lalu tekan \"Mulai Gaming Mode\" di layar utama.\n" +
-                    "2. Bubble \"N\" muncul. Ketuk untuk membuka panel, geser untuk memindah.\n" +
-                    "3. Tombol – di panel menciutkan ke bubble, ✕ menghentikan semuanya.\n" +
+                    "2. Widget mini (logo N, FPS, RAM) muncul di tepi layar. Ketuk untuk membuka panel, geser lalu lepas agar menempel ke tepi.\n" +
+                    "3. Tombol – di panel menciutkan ke widget mini, ✕ menghentikan semuanya.\n" +
                     "4. Tab Alat: screenshot, rekam, volume, kecerahan, Jangan Ganggu.\n" +
                     "5. Tab AI: jawaban singkat dari asisten lokal; tombol Chat membuka percakapan.\n" +
                     "6. Menyembunyikan overlay: tombol Sembunyikan, lalu tampilkan lagi dari notifikasi NOVA.\n" +

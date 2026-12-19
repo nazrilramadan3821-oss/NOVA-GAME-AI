@@ -20,7 +20,8 @@ app/src/main/java/com/novagame/ai/
   advice/PerfSnapshot.kt          data murni + label thermal
   advice/Recommender.kt           rekomendasi berbasis aturan (murni, ada unit test)
   ai/AiAssistant.kt               antarmuka AiAssistant + LocalRuleAssistant (offline)
-  monitor/SystemMonitor.kt        RAM, baterai, thermal (API Android resmi) + SampleHistory
+  monitor/SystemMonitor.kt        RAM, baterai, thermal, refresh rate nyata (API Android resmi) + SampleHistory
+  monitor/FpsGuide.kt             modul panduan penggunaan FPS counter bawaan OEM/Game Dashboard
   overlay/OverlayService.kt       foreground service + panel overlay + sampling di HandlerThread
   overlay/ArcGaugeView.kt         gauge busur
   overlay/SparklineView.kt        grafik garis

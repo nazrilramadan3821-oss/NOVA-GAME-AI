@@ -32,6 +32,7 @@ import android.view.View
 import android.view.ViewConfiguration
 import android.view.ViewGroup
 import android.view.WindowManager
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
@@ -115,7 +116,7 @@ class OverlayService : Service() {
     @Volatile
     private var hiddenAll = false
     private var currentTab = 0
-    private var tabLabels: List<TextView> = emptyList()
+    private var tabLabels: List<ImageView> = emptyList()
     private var tabContents: List<View> = emptyList()
 
     private var durationValue: TextView? = null
@@ -131,6 +132,10 @@ class OverlayService : Service() {
     private var stripBars: List<NeonBarView?> = emptyList()
     private var fpsRing: ArcGaugeView? = null
     private var batteryBar: NeonBarView? = null
+    private var monitorBatteryValue: TextView? = null
+    private var monitorBatteryBar: NeonBarView? = null
+    private var detailRows: List<View> = emptyList()
+    private var actionResult: TextView? = null
     private var selectedCell = -1
     private var trendText: TextView? = null
     private var tipText: TextView? = null
@@ -189,6 +194,8 @@ class OverlayService : Service() {
                 perfHint?.text = "Data belum diperbarui"
                 batteryValue?.text = "–"
                 batteryBar?.set(0f, GRAY)
+                monitorBatteryValue?.text = "–"
+                monitorBatteryBar?.set(0f, GRAY)
                 thermalText?.text = "Thermal: data belum diperbarui"
             }
             uiHandler.postDelayed(this, STALE_CHECK_MS)
@@ -602,6 +609,10 @@ class OverlayService : Service() {
         panelClosing = false
         fpsRing = null
         batteryBar = null
+        monitorBatteryValue = null
+        monitorBatteryBar = null
+        detailRows = emptyList()
+        actionResult = null
         stripBars = emptyList()
         durationValue = null
         batteryValue = null
@@ -659,10 +670,11 @@ class OverlayService : Service() {
             )
         }
 
-        val tabs = mutableListOf<Triple<String, String, View>>()
-        tabs += Triple("📊", "Monitor", buildMonitorTab())
-        if (prefs.showToolsTab) tabs += Triple("🛠", "Alat", buildToolsTab())
-        if (prefs.showAiTab) tabs += Triple("🤖", "AI", buildAiTab())
+        val tabs = mutableListOf<Triple<Int, String, View>>()
+        tabs += Triple(R.drawable.ic_home, "Monitor", buildMonitorTab())
+        tabs += Triple(R.drawable.ic_chip, "Detail", buildDetailTab())
+        if (prefs.showToolsTab) tabs += Triple(R.drawable.ic_gamepad, "Alat", buildToolsTab())
+        if (prefs.showAiTab) tabs += Triple(R.drawable.ic_wand, "AI", buildAiTab())
 
         // Rel ikon di kiri
         val rail = LinearLayout(this).apply {
@@ -671,9 +683,10 @@ class OverlayService : Service() {
             setPadding(0, 0, dp(6), 0)
         }
         tabLabels = tabs.mapIndexed { index, (icon, name, _) ->
-            label(16f, GRAY).apply {
-                text = icon
-                gravity = Gravity.CENTER
+            ImageView(this).apply {
+                setImageResource(icon)
+                scaleType = ImageView.ScaleType.CENTER_INSIDE
+                setPadding(dp(8), dp(8), dp(8), dp(8))
                 contentDescription = name
                 setOnClickListener { selectTab(index) }
             }.also {
@@ -683,6 +696,17 @@ class OverlayService : Service() {
                 )
             }
         }
+        rail.addView(
+            ImageView(this).apply {
+                setImageResource(R.drawable.ic_settings)
+                scaleType = ImageView.ScaleType.CENTER_INSIDE
+                setPadding(dp(8), dp(8), dp(8), dp(8))
+                setColorFilter(GRAY)
+                contentDescription = "Buka NOVA"
+                setOnClickListener { launchSettings(Intent(this@OverlayService, MainActivity::class.java)) }
+            },
+            LinearLayout.LayoutParams(dp(36), dp(36))
+        )
         panel.addView(rail, LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT))
 
         val body = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -731,7 +755,7 @@ class OverlayService : Service() {
         currentTab = index
         tabContents.forEachIndexed { i, view -> view.visibility = if (i == index) View.VISIBLE else View.GONE }
         tabLabels.forEachIndexed { i, tv ->
-            tv.setTextColor(if (i == index) accent else GRAY)
+            tv.setColorFilter(if (i == index) accent else GRAY)
             tv.alpha = if (i == index) 1f else 0.65f
             tv.background = if (i == index) roundBg(0x2200E5FF, 8, accent) else null
         }
@@ -745,6 +769,43 @@ class OverlayService : Service() {
 
         content.addView(buildStrip())
 
+        // Tombol cepat: Boost (saran), Gaming (Jangan Ganggu), Mode (ganti tema profil)
+        val buttons = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, dp(5), 0, 0)
+        }
+        fun quick(icon: Int, name: String, onClick: () -> Unit) {
+            val box = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER
+                setPadding(dp(2), dp(5), dp(2), dp(5))
+                background = roundBg(0x3300121F, 8, 0x5500E5FF)
+                setOnClickListener { onClick() }
+            }
+            box.addView(ImageView(this).apply {
+                setImageResource(icon)
+                setColorFilter(accent)
+            }, LinearLayout.LayoutParams(dp(20), dp(20)))
+            box.addView(label(9f, WHITE, bold = true).apply { text = name; gravity = Gravity.CENTER })
+            buttons.addView(box, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f).apply {
+                marginStart = dp(3); marginEnd = dp(3)
+            })
+        }
+        quick(R.drawable.ic_rocket, "Boost") { boostAdvice() }
+        quick(R.drawable.ic_target, "Gaming") { toggleDnd() }
+        quick(R.drawable.ic_bolt, "Mode") { cycleMode() }
+        content.addView(buttons)
+
+        actionResult = label(9f, accent).apply { setPadding(0, dp(3), 0, 0); maxLines = 3 }
+        content.addView(actionResult)
+        return content
+    }
+
+    /** Tab Detail: CPU, GPU, baterai, thermal, sumber data, grafik dan saran. */
+    private fun buildDetailTab(): LinearLayout {
+        val content = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        detailRows.forEach { content.addView(it) }
+
         batteryValue = label(11f, WHITE, bold = true).apply { text = "–"; gravity = Gravity.END }
         batteryBar = NeonBarView(this)
         content.addView(metricRow("BATERAI", batteryValue!!, null, batteryBar!!))
@@ -753,7 +814,7 @@ class OverlayService : Service() {
         content.addView(thermalText)
         perfLine = label(9f, WHITE).apply { text = "CPU: …" }
         content.addView(perfLine)
-        perfHint = label(9f, GRAY).apply { text = "Ketuk baris CPU/GPU/RAM/TEMP atau ring FPS untuk melihat sumber datanya" }
+        perfHint = label(9f, GRAY).apply { text = "Ketuk baris CPU/GPU/RAM/SUHU atau ring FPS untuk melihat sumber datanya" }
         content.addView(perfHint)
 
         if (prefs.showGraph) {
@@ -769,6 +830,47 @@ class OverlayService : Service() {
         tipText = label(10f, accent).apply { setPadding(0, dp(3), 0, 0) }
         content.addView(tipText)
         return content
+    }
+
+    /** Boost: hanya saran + info RAM sistem. Android melarang aplikasi menutup aplikasi lain. */
+    private fun boostAdvice() {
+        val sample = lastSample
+        actionResult?.text = if (sample == null) {
+            "Data sistem belum siap, coba lagi sebentar."
+        } else {
+            val tips = Recommender.advise(sample.toSnapshot()).take(2).joinToString(" • ")
+            "RAM sistem ${sample.ramUsedPercent}% terpakai. $tips"
+        }
+    }
+
+    /** Mode: ganti tema warna profil aktif (disimpan), lalu bangun ulang tampilan. */
+    private fun cycleMode() {
+        val current = profile
+        if (current == null) {
+            actionResult?.text = "Pilih profil game di aplikasi NOVA untuk mengganti mode."
+            return
+        }
+        val next = current.withNextTheme()
+        prefs.saveProfiles(prefs.profiles().map { if (it.id == current.id) next else it })
+        profile = next
+        accent = next.theme.accent
+        val wasHidden = hiddenAll
+        removePanelNow()
+        bubbleView?.let {
+            try {
+                windowManager.removeView(it)
+            } catch (_: Exception) {
+                // sudah dilepas
+            }
+        }
+        bubbleView = null
+        bubbleParams = null
+        createBubble()
+        panelOpen = true
+        openPanel(animate = false)
+        hiddenAll = wasHidden
+        updateVisibility()
+        actionResult?.text = "Mode: tema ${next.theme.label}"
     }
 
     /** Satu baris metrik: nama kecil, nilai, badge status (opsional) dan batang neon. */
@@ -834,13 +936,20 @@ class OverlayService : Service() {
         val values = MutableList(5) { label(11f, WHITE, bold = true).apply { text = "–"; gravity = Gravity.END } }
         val statuses = MutableList(5) { label(8f, GRAY).apply { text = DataStatus.NA.label } }
         val bars = MutableList<NeonBarView?>(5) { null }
+        val detail = mutableListOf<View>()
         listOf("CPU" to 0, "GPU" to 1, "RAM" to 3, "SUHU" to 4).forEach { (title, index) ->
             val bar = NeonBarView(this)
             bars[index] = bar
             val row = metricRow(title, values[index], statuses[index], bar)
             row.setOnClickListener(pick(index))
-            rows.addView(row)
+            if (index == 0 || index == 1) detail += row else rows.addView(row)
         }
+        detailRows = detail
+
+        // Baris baterai ringkas di tab Monitor (nilai sama dengan tab Detail)
+        monitorBatteryValue = label(11f, WHITE, bold = true).apply { text = "–"; gravity = Gravity.END }
+        monitorBatteryBar = NeonBarView(this)
+        rows.addView(metricRow("BATERAI", monitorBatteryValue!!, null, monitorBatteryBar!!))
         box.addView(rows, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
 
         values[2] = label(11f, WHITE, bold = true) // tidak ditampilkan; nilai FPS ada di ring
@@ -1224,7 +1333,10 @@ class OverlayService : Service() {
 
         batteryValue?.text = sample.batteryPercent?.let { "$it%" } ?: "–"
         val bat = sample.batteryPercent
-        batteryBar?.set((bat ?: 0) / 100f, if (bat == null) GRAY else if (bat <= 20) RED else accent)
+        val batColor = if (bat == null) GRAY else if (bat <= 20) RED else accent
+        batteryBar?.set((bat ?: 0) / 100f, batColor)
+        monitorBatteryValue?.text = batteryValue?.text
+        monitorBatteryBar?.set((bat ?: 0) / 100f, batColor)
         durationValue?.text = formatDuration(SystemClock.elapsedRealtime() - sessionStart)
 
         val headroom = sample.thermalHeadroom

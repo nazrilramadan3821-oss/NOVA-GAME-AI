@@ -46,6 +46,13 @@ object ShellParsers {
         return ((window.size - 1) / spanSeconds).toFloat()
     }
 
+    /** Frekuensi tertinggi (MHz) dari beberapa baris nilai kHz (`scaling_cur_freq`). */
+    fun parseCpuFreqMhz(text: String): Int? {
+        val maxKhz = text.lineSequence().mapNotNull { it.trim().toLongOrNull() }
+            .filter { it in 1..10_000_000L }.maxOrNull() ?: return null
+        return (maxKhz / 1000).toInt()
+    }
+
     /** Dari `dumpsys window | grep mCurrentFocus`. */
     fun parseFocusedPackage(text: String): String? {
         val match = Regex("""mCurrentFocus=Window\{\S+ \S+ ([\w.]+)/""").find(text) ?: return null

@@ -1,7 +1,7 @@
 # PROJECT_MAP — NOVA GAME AI
 
 Sumber utama informasi struktur proyek. Diperbarui hanya pada bagian yang berubah.
-Terakhir diverifikasi terhadap repo: commit `70f9130` (build 4, Gaming Mode). Status fitur: lihat `IMPLEMENTATION_STATUS.md`.
+Terakhir diverifikasi terhadap repo: commit `93fd23b` (Shizuku) + perubahan Monitor CPU/GPU/FPS yang belum di-commit. Status fitur: lihat `IMPLEMENTATION_STATUS.md`.
 
 ## 1. Teknologi
 - Android native, Kotlin 1.9.24, AGP 8.5.2, Gradle 8.9 (dipasang oleh GitHub Actions, belum ada Gradle wrapper di repo), JDK 17.
@@ -46,7 +46,7 @@ Overlay panel, gauge RAM/suhu baterai, thermal, tren, tombol Jangan Ganggu/Bater
 - Di lingkungan Claude tidak ada Android SDK dan jaringan Bash dibatasi, jadi build/tes hanya diverifikasi lewat GitHub Actions.
 
 ## 8. Keterbatasan Android (berlaku untuk seluruh proyek)
-- Beban CPU/GPU dan FPS game tidak dapat dibaca aplikasi biasa.
+- Beban CPU/GPU dan FPS game tidak dapat dibaca aplikasi biasa; hanya lewat Shizuku (opsional). Rincian per data: `IMPLEMENTATION_STATUS.md` bagian Monitor performa.
 - Screenshot via tombol memerlukan layanan Aksesibilitas (aksi sistem), bukan membaca layar.
 - Rekam layar memerlukan persetujuan MediaProjection setiap sesi (Android 14 satu kali pakai).
 - Kecerahan sistem memerlukan izin "Ubah pengaturan sistem" (WRITE_SETTINGS).
@@ -66,3 +66,14 @@ Urutan (dependensi di dalam kurung):
 ## 10. File yang diubah/dibuat untuk Gaming Mode (SELESAI, build 4)
 Diubah: `AndroidManifest.xml`, `OverlayService.kt`, `MainActivity.kt`, `AiAssistant.kt`, `styles.xml`, `README.md`.
 Baru: `data/GameProfile.kt`, `data/Prefs.kt`, `tools/NovaAccessibilityService.kt`, `record/RecordService.kt`, `record/RecordPermissionActivity.kt`, `chat/ChatStore.kt`, `chat/ChatActivity.kt`, `PermissionsActivity.kt`, `res/xml/nova_accessibility.xml`, `res/values/strings.xml`, tes baru.
+
+## 11. Monitor performa (setelah commit `93fd23b`)
+- Shizuku: dependency `dev.rikka.shizuku:api/provider:13.1.5`, `shizuku/ShizukuBridge.kt`, `shizuku/ShellService.kt` (+ AIDL `IShellService`), `monitor/ShellSampler.kt` + `ShellParsers.kt` (murni, ada tes).
+- Model status data: `monitor/Metrics.kt` (`DataStatus`, `Metric`, `MetricFormatter`, `MetricMath`, murni, ada tes). Pengumpulan: `monitor/SystemMonitor.kt` (`PerfSample`), `DeviceInfo.kt`, `GpuInfo.kt`.
+- Tampilan: strip CPU|GPU|FPS|RAM|TEMP di `OverlayService.buildStrip()`; jeda saat layar mati, deteksi sampel basi.
+
+## 12. UI mendatar
+`MainActivity.kt` memegang kerangka (bar atas, nav kiri, halaman, Tools Cepat, bar bawah) dan semua halaman. `ui/NovaOrbView.kt` = bola berputar. Orientasi dikunci di `AndroidManifest.xml`.
+
+## 13. Widget mini
+`overlay/OverlayService.kt` (`createBubble`, `dockMini`, `placeMini`, `renderMini`) dan `data/DockMath.kt` (murni, diuji). Prefs: `miniSideMode`, `miniSide`, `miniYFraction`.

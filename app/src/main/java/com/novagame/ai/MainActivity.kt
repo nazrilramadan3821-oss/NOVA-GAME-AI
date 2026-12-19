@@ -4,6 +4,9 @@ import android.Manifest
 import android.app.Activity
 import android.app.AlertDialog
 import android.app.NotificationManager
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Typeface
@@ -11,48 +14,136 @@ import android.graphics.drawable.GradientDrawable
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.Handler
+import android.os.HandlerThread
 import android.provider.Settings
 import android.text.InputType
+import android.text.SpannableString
+import android.text.Spanned
+import android.text.style.ForegroundColorSpan
+import android.view.Gravity
+import android.view.View
 import android.view.ViewGroup
+import android.view.WindowInsets
+import android.view.WindowInsetsController
+import android.view.WindowManager
+import android.view.inputmethod.EditorInfo
 import android.widget.Button
 import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
+import com.novagame.ai.access.DumpAccess
+import com.novagame.ai.access.PrivilegedShell
+import com.novagame.ai.advice.Recommender
+import com.novagame.ai.advice.ThermalLabels
 import com.novagame.ai.ai.AiAssistant
 import com.novagame.ai.ai.LocalRuleAssistant
 import com.novagame.ai.chat.ChatActivity
+import com.novagame.ai.data.DockMode
 import com.novagame.ai.data.GameProfile
 import com.novagame.ai.data.Prefs
+import com.novagame.ai.monitor.DataStatus
+import com.novagame.ai.monitor.DeviceInfo
+import com.novagame.ai.monitor.MetricFormatter
+import com.novagame.ai.monitor.PerfSample
 import com.novagame.ai.monitor.ShellParsers
 import com.novagame.ai.monitor.ShellSampler
 import com.novagame.ai.monitor.SystemMonitor
 import com.novagame.ai.overlay.OverlayService
 import com.novagame.ai.shizuku.ShizukuBridge
-import rikka.shizuku.Shizuku
+import com.novagame.ai.ui.NovaOrbView
 import com.novagame.ai.util.dp
+import java.util.Locale
 import java.util.UUID
+import rikka.shizuku.Shizuku
 
+/**
+ * Layar utama mode mendatar: navigasi kiri, halaman di tengah, Tools Cepat di kanan (khusus Beranda),
+ * bar bawah (notifikasi, profil, Mulai). Semua angka di bar atas adalah data nyata dengan status
+ * ACTUAL / ESTIMATED / N/A; tidak ada angka contoh.
+ */
 class MainActivity : Activity() {
 
     private companion object {
         const val ACCENT = 0xFF00E5FF.toInt()
         const val GRAY = 0xFF9AA7B5.toInt()
         const val WHITE = 0xFFFFFFFF.toInt()
+        const val GREEN = 0xFF66BB6A.toInt()
+        const val ORANGE = 0xFFFFA726.toInt()
+        const val BLUE = 0xFF2979FF.toInt()
+        const val EDGE = 0xFF1E5BD8.toInt()
+        const val MATCH = ViewGroup.LayoutParams.MATCH_PARENT
+        const val WRAP = ViewGroup.LayoutParams.WRAP_CONTENT
+        const val SAMPLE_MS = 2000L
+
+        const val PAGE_HOME = 0
+        const val PAGE_AI = 1
+        const val PAGE_TOOLS = 2
+        const val PAGE_STATS = 3
+        const val PAGE_SETTINGS = 4
+        const val PAGE_ABOUT = 5
     }
 
     private val assistant: AiAssistant = LocalRuleAssistant()
     private lateinit var prefs: Prefs
-    private lateinit var column: LinearLayout
-    private lateinit var statusView: TextView
+
+    // Kerangka
+    private lateinit var pageHost: FrameLayout
+    private lateinit var toolsColumn: View
+    private var pages: List<View> = emptyList()
+    private var navItems: List<LinearLayout> = emptyList()
+    private var currentPage = PAGE_HOME
+
+    // Bar atas
+    private var metricValues: List<TextView> = emptyList()
+    private var metricStatus: List<TextView> = emptyList()
+
+    // Bar bawah dan beranda
     private lateinit var toggleButton: Button
+    private lateinit var modeView: TextView
+    private lateinit var noteText: TextView
+    private lateinit var badgeView: TextView
+    private lateinit var readyText: TextView
+
+    // Halaman
+    private lateinit var statusView: TextView
+    private lateinit var statsText: TextView
     private lateinit var profilesBox: LinearLayout
     private lateinit var answerView: TextView
     private lateinit var questionInput: EditText
     private lateinit var shizukuStatus: TextView
+    private lateinit var dumpStatus: TextView
     private lateinit var diagView: TextView
+
+    // Sampling data nyata selama layar ini terlihat
+    private var worker: HandlerThread? = null
+    private var workerHandler: Handler? = null
+    private var liveMonitor: SystemMonitor? = null
+    private var lastSample: PerfSample? = null
+
+    private val sampleTask = object : Runnable {
+        override fun run() {
+            val monitor = liveMonitor ?: return
+            val sample = try {
+                monitor.sample()
+            } catch (_: Exception) {
+                null
+            }
+            if (sample != null) {
+                runOnUiThread {
+                    if (!isFinishing && worker != null) {
+                        lastSample = sample
+                        renderMetrics(sample)
+                    }
+                }
+            }
+            workerHandler?.postDelayed(this, SAMPLE_MS)
+        }
+    }
 
     private val permissionListener = Shizuku.OnRequestPermissionResultListener { _, _ ->
         runOnUiThread {
@@ -67,47 +158,531 @@ class MainActivity : Activity() {
         prefs = Prefs(this)
         ShizukuBridge.addPermissionListener(permissionListener)
 
-        column = LinearLayout(this).apply {
+        pages = listOf(
+            buildHomePage(), buildAiPage(), buildToolsPage(),
+            buildStatsPage(), buildSettingsPage(), buildAboutPage()
+        )
+
+        val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(24), dp(16), dp(24))
+            background = GradientDrawable(
+                GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(0xFF050B1A.toInt(), 0xFF0A1633.toInt())
+            )
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+        }
+        root.addView(buildTopBar(), LinearLayout.LayoutParams(MATCH, WRAP))
+        root.addView(buildMiddle(), LinearLayout.LayoutParams(MATCH, 0, 1f).apply {
+            topMargin = dp(8); bottomMargin = dp(8)
+        })
+        root.addView(buildBottomBar(), LinearLayout.LayoutParams(MATCH, WRAP))
+        setContentView(root)
+
+        // Layar penuh tanpa bilah sistem; isi diberi jarak dari poni dan keyboard.
+        window.setDecorFitsSystemWindows(false)
+        window.attributes = window.attributes.apply {
+            layoutInDisplayCutoutMode = WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES
+        }
+        root.setOnApplyWindowInsetsListener { v, insets ->
+            val i = insets.getInsets(
+                WindowInsets.Type.displayCutout() or WindowInsets.Type.systemBars() or WindowInsets.Type.ime()
+            )
+            v.setPadding(maxOf(i.left, dp(12)), maxOf(i.top, dp(8)), maxOf(i.right, dp(12)), maxOf(i.bottom, dp(8)))
+            insets
+        }
+        hideSystemBars()
+
+        selectPage(PAGE_HOME)
+
+        if (Build.VERSION.SDK_INT >= 33 &&
+            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
+        ) {
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
+        }
+    }
+
+    private fun hideSystemBars() {
+        window.insetsController?.apply {
+            hide(WindowInsets.Type.systemBars())
+            systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        }
+    }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (hasFocus) hideSystemBars()
+    }
+
+    // ------------------------------------------------------------ kerangka
+
+    private fun lp(w: Int, h: Int, weight: Float = 0f) = LinearLayout.LayoutParams(w, h, weight)
+
+    private fun panelBg(radiusDp: Int = 14, highlight: Boolean = false) = GradientDrawable(
+        GradientDrawable.Orientation.TL_BR, intArrayOf(0xFF0F2250.toInt(), 0xFF091533.toInt())
+    ).apply {
+        cornerRadius = dp(radiusDp).toFloat()
+        setStroke(dp(1), if (highlight) ACCENT else EDGE)
+    }
+
+    private fun brandTitle(size: Float) = TextView(this).apply {
+        val s = SpannableString("NOVA GAME AI")
+        s.setSpan(ForegroundColorSpan(ACCENT), 10, 12, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        text = s
+        textSize = size
+        setTextColor(WHITE)
+        setTypeface(Typeface.DEFAULT, Typeface.BOLD_ITALIC)
+    }
+
+    private fun plain(value: String, size: Float, color: Int, bold: Boolean = false) = TextView(this).apply {
+        text = value
+        textSize = size
+        setTextColor(color)
+        if (bold) setTypeface(typeface, Typeface.BOLD)
+    }
+
+    private fun statusColor(status: DataStatus) = when (status) {
+        DataStatus.ACTUAL -> GREEN
+        DataStatus.ESTIMATED -> ORANGE
+        DataStatus.NA -> GRAY
+    }
+
+    private fun buildTopBar(): LinearLayout {
+        val bar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
         }
 
-        column.addView(text("NOVA GAME AI", 24f, ACCENT, bold = true))
-        statusView = text("", 14f, WHITE)
-        column.addView(statusView)
-
-        column.addView(button("1. Izin & petunjuk") {
-            startActivity(Intent(this, PermissionsActivity::class.java))
+        val brand = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = panelBg(12)
+            setPadding(dp(10), dp(5), dp(10), dp(5))
+        }
+        brand.addView(plain("N", 26f, ACCENT, bold = true).apply {
+            setTypeface(Typeface.DEFAULT, Typeface.BOLD_ITALIC)
+            setPadding(0, 0, dp(8), 0)
         })
-        toggleButton = button("2. Mulai Gaming Mode") { togglePanel() }
-        column.addView(toggleButton)
+        val names = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        names.addView(brandTitle(15f))
+        names.addView(plain("Play Smarter • Win Easier", 9f, GRAY))
+        brand.addView(names)
+        bar.addView(brand, lp(0, WRAP, 1.1f))
 
-        // Profil game
-        column.addView(text("Profil game", 16f, ACCENT, bold = true))
-        column.addView(
+        val metrics = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = panelBg(12)
+            setPadding(dp(8), dp(4), dp(8), dp(4))
+        }
+        val values = mutableListOf<TextView>()
+        val statuses = mutableListOf<TextView>()
+        listOf("⚙️" to "CPU", "🎛️" to "GPU", "💾" to "RAM", "📶" to "FPS").forEach { (icon, title) ->
+            val cell = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER
+            }
+            cell.addView(plain(icon, 16f, WHITE).apply { setPadding(0, 0, dp(5), 0) })
+            val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+            val value = plain("–", 14f, GRAY, bold = true)
+            val status = plain(DataStatus.NA.label, 7f, GRAY)
+            col.addView(plain(title, 9f, GRAY))
+            col.addView(value)
+            col.addView(status)
+            cell.addView(col)
+            values += value
+            statuses += status
+            metrics.addView(cell, lp(0, WRAP, 1f))
+        }
+        metricValues = values
+        metricStatus = statuses
+        bar.addView(metrics, lp(0, WRAP, 1.9f).apply { leftMargin = dp(8) })
+
+        bar.addView(iconButton("⚙️") { selectPage(PAGE_SETTINGS) }, lp(dp(44), dp(44)).apply { leftMargin = dp(8) })
+        bar.addView(iconButton("✕") { finish() }, lp(dp(44), dp(44)).apply { leftMargin = dp(8) })
+        return bar
+    }
+
+    private fun iconButton(label: String, onClick: () -> Unit) = TextView(this).apply {
+        text = label
+        textSize = 18f
+        gravity = Gravity.CENTER
+        setTextColor(WHITE)
+        background = panelBg(12)
+        setOnClickListener { onClick() }
+    }
+
+    private fun buildMiddle(): LinearLayout {
+        val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+        row.addView(buildNav(), lp(0, MATCH, 1f))
+        pageHost = FrameLayout(this)
+        row.addView(pageHost, lp(0, MATCH, 2.5f).apply { leftMargin = dp(8) })
+        toolsColumn = buildToolsColumn()
+        row.addView(toolsColumn, lp(0, MATCH, 1.1f).apply { leftMargin = dp(8) })
+        return row
+    }
+
+    private fun buildNav(): View {
+        val labels = listOf(
+            "🏠" to "Beranda", "🤖" to "AI Assistant", "🎮" to "Game Tools",
+            "📊" to "Stats & Info", "⚙️" to "Pengaturan", "ℹ️" to "Tentang"
+        )
+        val column = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = panelBg(16)
+            setPadding(dp(6), dp(6), dp(6), dp(6))
+        }
+        val items = mutableListOf<LinearLayout>()
+        labels.forEachIndexed { index, (icon, label) ->
+            val item = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(8), dp(4), dp(8), dp(4))
+                setOnClickListener { selectPage(index) }
+            }
+            item.addView(plain(icon, 14f, WHITE).apply { setPadding(0, 0, dp(8), 0) })
+            item.addView(plain(label, 12f, WHITE, bold = true), lp(0, WRAP, 1f))
+            item.addView(plain("›", 16f, WHITE))
+            items += item
+            column.addView(item, lp(MATCH, 0, 1f).apply { if (index > 0) topMargin = dp(4) })
+        }
+        navItems = items
+        return column
+    }
+
+    private fun updateNav() {
+        navItems.forEachIndexed { i, item ->
+            item.background = if (i == currentPage) {
+                GradientDrawable(GradientDrawable.Orientation.LEFT_RIGHT, intArrayOf(0xFF00B8FF.toInt(), BLUE)).apply {
+                    cornerRadius = dp(12).toFloat()
+                }
+            } else {
+                GradientDrawable().apply {
+                    setColor(0x1AFFFFFF)
+                    cornerRadius = dp(12).toFloat()
+                }
+            }
+        }
+    }
+
+    private fun selectPage(index: Int) {
+        currentPage = index
+        pageHost.removeAllViews()
+        pageHost.addView(pages[index], FrameLayout.LayoutParams(MATCH, MATCH))
+        toolsColumn.visibility = if (index == PAGE_HOME) View.VISIBLE else View.GONE
+        updateNav()
+    }
+
+    private fun buildBottomBar(): LinearLayout {
+        val bar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+
+        val note = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = panelBg(12)
+            setPadding(dp(10), dp(5), dp(10), dp(5))
+            setOnClickListener { startActivity(Intent(this@MainActivity, PermissionsActivity::class.java)) }
+        }
+        note.addView(plain("📢", 20f, WHITE).apply { setPadding(0, 0, dp(8), 0) })
+        val noteCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        noteCol.addView(plain("Notifikasi", 12f, ACCENT, bold = true))
+        noteText = plain("", 11f, WHITE).apply { maxLines = 2 }
+        noteCol.addView(noteText)
+        note.addView(noteCol, lp(0, WRAP, 1f))
+        note.addView(plain("›", 18f, ACCENT))
+        bar.addView(note, lp(0, dp(52), 1.6f))
+
+        modeView = plain("", 12f, WHITE, bold = true).apply {
+            gravity = Gravity.CENTER
+            background = panelBg(12)
+            setPadding(dp(8), 0, dp(8), 0)
+            maxLines = 1
+            setOnClickListener { chooseProfileDialog() }
+        }
+        bar.addView(modeView, lp(0, dp(52), 1f).apply { leftMargin = dp(8) })
+
+        toggleButton = Button(this).apply {
+            isAllCaps = false
+            textSize = 17f
+            setTextColor(WHITE)
+            setTypeface(typeface, Typeface.BOLD)
+            background = GradientDrawable(
+                GradientDrawable.Orientation.LEFT_RIGHT, intArrayOf(0xFF00B8FF.toInt(), BLUE)
+            ).apply {
+                cornerRadius = dp(14).toFloat()
+                setStroke(dp(2), ACCENT)
+            }
+            setOnClickListener { togglePanel() }
+        }
+        bar.addView(toggleButton, lp(0, dp(52), 1.2f).apply { leftMargin = dp(8) })
+        return bar
+    }
+
+    // ------------------------------------------------------------- beranda
+
+    private fun buildHomePage(): View {
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            background = panelBg(16)
+            setPadding(dp(12), dp(8), dp(12), dp(8))
+        }
+        card.addView(NovaOrbView(this), lp(0, MATCH, 1f))
+
+        val info = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(10), 0, 0, 0)
+        }
+        info.addView(brandTitle(22f))
+        info.addView(plain("Asisten game untuk membaca performa HP dan memberi saran yang jujur.", 12f, WHITE).apply {
+            setPadding(0, dp(4), 0, dp(6))
+        })
+        listOf("Saran Performa", "Info Real-Time", "Asisten AI (lokal)").forEach { info.addView(checkRow(it)) }
+
+        val statusRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(8), 0, 0)
+        }
+        badgeView = plain("⚡ Siap", 15f, GREEN, bold = true).apply {
+            setPadding(dp(14), dp(6), dp(14), dp(6))
+        }
+        statusRow.addView(badgeView)
+        readyText = plain("", 11f, WHITE).apply { setPadding(dp(10), 0, 0, 0) }
+        statusRow.addView(readyText)
+        info.addView(statusRow)
+        card.addView(info, lp(0, WRAP, 1.5f))
+        return card
+    }
+
+    private fun checkRow(label: String): LinearLayout {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, dp(3), 0, dp(3))
+        }
+        row.addView(
+            plain("✔", 11f, 0xFF0B1220.toInt(), bold = true).apply {
+                gravity = Gravity.CENTER
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(BLUE)
+                }
+            },
+            lp(dp(20), dp(20))
+        )
+        row.addView(plain(label, 13f, WHITE).apply { setPadding(dp(8), 0, 0, 0) })
+        return row
+    }
+
+    private fun buildToolsColumn(): View {
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = panelBg(16)
+            setPadding(dp(8), dp(6), dp(8), dp(8))
+        }
+        card.addView(plain("TOOLS CEPAT", 13f, ACCENT, bold = true).apply {
+            setTypeface(Typeface.DEFAULT, Typeface.BOLD_ITALIC)
+            setPadding(dp(2), 0, 0, dp(4))
+        })
+        val tiles = listOf(
+            Triple("🚀", "Saran\nFPS") { showFpsAdvice() },
+            Triple("🌡️", "Cek\nSuhu") { showTemperature() },
+            Triple("🧹", "Cek\nMemori") { showMemory() },
+            Triple("🎮", "Mode\nGaming") { toggleDnd() }
+        )
+        for (r in 0 until 2) {
+            val row = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            for (c in 0 until 2) {
+                val (icon, label, action) = tiles[r * 2 + c]
+                val tile = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL
+                    gravity = Gravity.CENTER
+                    background = panelBg(12)
+                    setOnClickListener { action() }
+                }
+                tile.addView(plain(icon, 24f, WHITE).apply { gravity = Gravity.CENTER })
+                tile.addView(plain(label, 10f, WHITE, bold = true).apply { gravity = Gravity.CENTER })
+                row.addView(tile, lp(0, MATCH, 1f).apply { if (c == 1) leftMargin = dp(6) })
+            }
+            card.addView(row, lp(MATCH, 0, 1f).apply { if (r == 1) topMargin = dp(6) })
+        }
+        return card
+    }
+
+    // ---- aksi Tools Cepat (semuanya memakai data nyata; tidak ada klaim "boost")
+
+    private fun needSample(): PerfSample? {
+        val s = lastSample
+        if (s == null) Toast.makeText(this, "Data belum siap, tunggu 2 detik", Toast.LENGTH_SHORT).show()
+        return s
+    }
+
+    private fun showFpsAdvice() {
+        val s = needSample() ?: return
+        val fps = MetricFormatter.fps(s)
+        val tips = Recommender.advise(s.toSnapshot()).joinToString("\n\n") { "• $it" }
+        AlertDialog.Builder(this)
+            .setTitle("Saran FPS")
+            .setMessage(
+                "FPS saat ini: ${fps.value} [${fps.status.label}]\n${fps.detail}\n\n$tips\n\n" +
+                    "NOVA tidak bisa menaikkan FPS otomatis; saran ini dilakukan sendiri."
+            )
+            .setPositiveButton("Pengaturan layar") { _, _ -> startActivity(Intent(Settings.ACTION_DISPLAY_SETTINGS)) }
+            .setNeutralButton("Pengaturan baterai") { _, _ ->
+                startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+            }
+            .setNegativeButton("Tutup", null)
+            .show()
+    }
+
+    private fun showTemperature() {
+        val s = needSample() ?: return
+        val temp = MetricFormatter.temp(s)
+        val headroom = s.thermalHeadroom?.let { String.format(Locale.US, " (headroom %.2f)", it) } ?: ""
+        AlertDialog.Builder(this)
+            .setTitle("Cek Suhu")
+            .setMessage(
+                "Suhu baterai: ${temp.value} [${temp.status.label}]\n" +
+                    "Thermal: ${ThermalLabels.name(s.thermalStatus)}$headroom\n" +
+                    "Baterai: ${s.batteryPercent?.let { "$it%" } ?: "N/A"}\n\n" +
+                    "Suhu CPU/GPU: N/A. Android tidak memberi aplikasi biasa akses ke sensor itu."
+            )
+            .setPositiveButton("Tutup", null)
+            .show()
+    }
+
+    private fun showMemory() {
+        val s = needSample() ?: return
+        val free = s.ramAvailMb
+        AlertDialog.Builder(this)
+            .setTitle("Cek Memori")
+            .setMessage(
+                "RAM sistem terpakai: ${s.ramUsedPercent}% (bebas $free MB dari ${s.ramTotalMb} MB) [ACTUAL]\n" +
+                    "RAM NOVA sendiri: ${s.ownRamMb?.let { "$it MB" } ?: "N/A"}\n\n" +
+                    "Android mengatur memori sendiri dan aplikasi biasa tidak boleh menutup aplikasi lain. " +
+                    "Jika RAM tinggi, tutup aplikasi lain lewat layar Recent sebelum bermain."
+            )
+            .setPositiveButton("Tutup", null)
+            .show()
+    }
+
+    // --------------------------------------------------------- halaman lain
+
+    private fun scrollPage(content: View): View = ScrollView(this).apply {
+        background = panelBg(16)
+        isVerticalScrollBarEnabled = false
+        setPadding(dp(12), dp(8), dp(12), dp(8))
+        addView(content)
+    }
+
+    private fun column() = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+
+    private fun buildAiPage(): View {
+        val col = column()
+        col.addView(text("Tanya asisten", 16f, ACCENT, bold = true))
+        col.addView(text(assistant.status.label, 12f, GRAY))
+        questionInput = EditText(this).apply {
+            hint = "Contoh: kenapa panas? / saran grafis / tips"
+            setTextColor(WHITE)
+            setHintTextColor(0xFF6B7785.toInt())
+            inputType = InputType.TYPE_CLASS_TEXT
+            imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI or EditorInfo.IME_ACTION_DONE
+        }
+        col.addView(questionInput)
+        col.addView(button("Tanya") { ask() })
+        col.addView(button("Buka chat (dengan riwayat & suara)") {
+            startActivity(Intent(this, ChatActivity::class.java))
+        })
+        answerView = text("", 14f, WHITE)
+        col.addView(answerView)
+        return scrollPage(col)
+    }
+
+    private fun buildToolsPage(): View {
+        val col = column()
+        col.addView(text("Profil game", 16f, ACCENT, bold = true))
+        col.addView(
             text(
                 "Pilih sendiri game Anda. NOVA tidak mendeteksi game otomatis. Profil menyimpan tema, " +
                     "transparansi, dan apakah panel mulai terlipat.",
                 11f, GRAY
             )
         )
-        profilesBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        column.addView(profilesBox)
-        column.addView(button("+ Tambah profil game") { addProfileDialog() })
+        profilesBox = column()
+        col.addView(profilesBox)
+        col.addView(button("+ Tambah profil game") { addProfileDialog() })
 
-        // Pengaturan fitur
-        column.addView(text("Fitur panel", 16f, ACCENT, bold = true))
-        column.addView(toggle("Grafik RAM di tab Monitor", prefs.showGraph) { prefs.showGraph = it })
-        column.addView(toggle("Tab Alat (screenshot, rekam, volume…)", prefs.showToolsTab) { prefs.showToolsTab = it })
-        column.addView(toggle("Tab AI", prefs.showAiTab) { prefs.showAiTab = it })
-        column.addView(toggle("Animasi buka/tutup", prefs.animations) { prefs.animations = it })
-        column.addView(text("Perubahan berlaku saat panel dimulai ulang.", 10f, GRAY))
+        col.addView(text("Optimasi aman (tanpa root)", 16f, ACCENT, bold = true))
+        col.addView(button("Pengaturan baterai") {
+            startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+        })
+        col.addView(button("Pengaturan layar (refresh rate)") {
+            startActivity(Intent(Settings.ACTION_DISPLAY_SETTINGS))
+        })
+        col.addView(button("Mode Jangan Ganggu (on/off)") { toggleDnd() })
+        col.addView(
+            text(
+                "Aplikasi ini tidak bisa menaikkan FPS otomatis. Ia hanya menampilkan statistik " +
+                    "sistem dan memberi saran yang Anda lakukan sendiri.",
+                12f, GRAY
+            )
+        )
+        return scrollPage(col)
+    }
 
-        // Akses lanjutan (Shizuku)
-        column.addView(text("FPS, CPU, GPU (lewat Shizuku)", 16f, ACCENT, bold = true))
+    private fun buildStatsPage(): View {
+        val col = column()
+        col.addView(text("Stats & Info (data nyata)", 16f, ACCENT, bold = true))
+        statsText = text("Menunggu data…", 12f, WHITE)
+        col.addView(statsText)
+        col.addView(button("Diagnostik FPS/CPU/GPU") { runDiagnostic() })
+        diagView = text("", 10f, GRAY).apply {
+            typeface = Typeface.MONOSPACE
+            setTextIsSelectable(true)
+        }
+        col.addView(diagView)
+        return scrollPage(col)
+    }
+
+    private fun buildSettingsPage(): View {
+        val col = column()
+        col.addView(text("Fitur panel", 16f, ACCENT, bold = true))
+        col.addView(toggle("Grafik RAM di tab Monitor", prefs.showGraph) { prefs.showGraph = it })
+        col.addView(toggle("Tab Alat (screenshot, rekam, volume…)", prefs.showToolsTab) { prefs.showToolsTab = it })
+        col.addView(toggle("Tab AI", prefs.showAiTab) { prefs.showAiTab = it })
+        col.addView(toggle("Animasi buka/tutup", prefs.animations) { prefs.animations = it })
+        col.addView(text("Perubahan berlaku saat panel dimulai ulang.", 10f, GRAY))
+
+        col.addView(text("Widget mini (saat panel diperkecil)", 16f, ACCENT, bold = true))
+        col.addView(
+            text(
+                "Persegi panjang kecil berisi logo, FPS, dan RAM. Geser lalu lepas: ia menempel ke tepi layar " +
+                    "dan posisinya diingat. Pilih sisi tetap jika Anda tidak mau ia berpindah.",
+                11f, GRAY
+            )
+        )
+        var sideButton: Button? = null
+        sideButton = button("Posisi: ${prefs.miniSideMode.label}") {
+            val modes = DockMode.values()
+            AlertDialog.Builder(this)
+                .setTitle("Posisi widget mini")
+                .setSingleChoiceItems(modes.map { it.label }.toTypedArray(), prefs.miniSideMode.ordinal) { dialog, which ->
+                    prefs.miniSideMode = modes[which]
+                    sideButton?.text = "Posisi: ${modes[which].label}"
+                    dialog.dismiss()
+                }
+                .show()
+        }
+        col.addView(sideButton!!)
+        col.addView(text("Berlaku saat panel diperkecil berikutnya.", 10f, GRAY))
+
+        col.addView(text("FPS, CPU, GPU (lewat Shizuku)", 16f, ACCENT, bold = true))
         shizukuStatus = text("", 13f, WHITE)
-        column.addView(shizukuStatus)
-        column.addView(
+        col.addView(shizukuStatus)
+        col.addView(
             text(
                 "Android tidak mengizinkan aplikasi biasa membaca ini. Shizuku (gratis, resmi) memberi NOVA " +
                     "akses setara ADB atas izin Anda. Langkah: 1) pasang Shizuku. 2) Pengaturan > Opsi " +
@@ -118,62 +693,133 @@ class MainActivity : Activity() {
                 11f, GRAY
             )
         )
-        column.addView(button("Buka / pasang Shizuku") { openShizuku() })
-        column.addView(button("Beri izin NOVA ke Shizuku") { requestShizuku() })
-        column.addView(button("Diagnostik FPS/CPU/GPU") { runDiagnostic() })
-        diagView = text("", 10f, GRAY).apply {
+        col.addView(button("Buka / pasang Shizuku") { openShizuku() })
+        col.addView(button("Beri izin NOVA ke Shizuku") { requestShizuku() })
+
+        col.addView(text("Alternatif: izin DUMP (hanya FPS)", 16f, ACCENT, bold = true))
+        dumpStatus = text("", 13f, WHITE)
+        col.addView(dumpStatus)
+        col.addView(
+            text(
+                "Tanpa Shizuku, FPS tetap bisa dibaca jika izin DUMP diberikan sekali lewat ADB. " +
+                    "Jalankan perintah di bawah dari PC (kabel USB atau Wi-Fi) atau dari terminal ADB di HP " +
+                    "(mis. Termux dengan Debugging nirkabel). Izin ini TIDAK membuka beban CPU/GPU; " +
+                    "itu tetap butuh Shizuku. Setelah diberikan, mulai ulang Gaming Mode. " +
+                    "Jika HP menolak (SecurityException), pakai Shizuku.",
+                11f, GRAY
+            )
+        )
+        col.addView(text(DumpAccess.GRANT_COMMAND, 11f, WHITE).apply {
             typeface = Typeface.MONOSPACE
             setTextIsSelectable(true)
-        }
-        column.addView(diagView)
+        })
+        col.addView(button("Salin perintah ADB") { copyGrantCommand() })
+        col.addView(button("Periksa izin DUMP") { refreshAccessStatus() })
 
-        // Optimasi aman
-        column.addView(text("Optimasi aman (tanpa root)", 16f, ACCENT, bold = true))
-        column.addView(button("Pengaturan baterai") {
-            startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+        col.addView(text("Izin", 16f, ACCENT, bold = true))
+        col.addView(button("Izin & petunjuk") {
+            startActivity(Intent(this, PermissionsActivity::class.java))
         })
-        column.addView(button("Pengaturan layar (refresh rate)") {
-            startActivity(Intent(Settings.ACTION_DISPLAY_SETTINGS))
-        })
-        column.addView(button("Mode Jangan Ganggu (on/off)") { toggleDnd() })
-        column.addView(
+        return scrollPage(col)
+    }
+
+    private fun buildAboutPage(): View {
+        val col = column()
+        col.addView(brandTitle(20f))
+        col.addView(text("Play Smarter • Win Easier", 12f, GRAY))
+        statusView = text("", 14f, WHITE)
+        col.addView(statusView)
+        col.addView(
             text(
-                "Aplikasi ini tidak bisa menaikkan FPS otomatis. Ia hanya menampilkan statistik " +
-                    "sistem dan memberi saran yang Anda lakukan sendiri.",
+                "NOVA membaca statistik sistem dengan API resmi Android dan memberi saran. Setiap angka " +
+                    "berlabel ACTUAL (terbaca langsung), ESTIMATED (perkiraan), atau N/A (tidak tersedia). " +
+                    "NOVA tidak memakai root, tidak membaca memori game, dan tidak memalsukan angka.",
                 12f, GRAY
             )
         )
+        return scrollPage(col)
+    }
 
-        // Asisten
-        column.addView(text("Tanya asisten", 16f, ACCENT, bold = true))
-        column.addView(text(assistant.status.label, 12f, GRAY))
-        questionInput = EditText(this).apply {
-            hint = "Contoh: kenapa panas? / saran grafis / tips"
-            setTextColor(WHITE)
-            setHintTextColor(0xFF6B7785.toInt())
-            inputType = InputType.TYPE_CLASS_TEXT
+    private fun chooseProfileDialog() {
+        val profiles = prefs.profiles()
+        if (profiles.isEmpty()) {
+            addProfileDialog()
+            return
         }
-        column.addView(questionInput)
-        column.addView(button("Tanya") { ask() })
-        column.addView(button("Buka chat (dengan riwayat & suara)") {
-            startActivity(Intent(this, ChatActivity::class.java))
-        })
-        answerView = text("", 14f, WHITE)
-        column.addView(answerView)
+        val names = arrayOf("(tanpa profil)") + profiles.map { it.name }.toTypedArray()
+        AlertDialog.Builder(this)
+            .setTitle("Pilih profil game")
+            .setItems(names) { _, which ->
+                prefs.activeProfileId = if (which == 0) null else profiles[which - 1].id
+                refreshStatus()
+                renderProfiles()
+            }
+            .show()
+    }
 
-        setContentView(ScrollView(this).apply { addView(column) })
+    // ------------------------------------------------------ data langsung
 
-        if (Build.VERSION.SDK_INT >= 33 &&
-            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-        ) {
-            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 1)
+    private fun resetMetrics() {
+        metricValues.forEach { it.text = "–"; it.setTextColor(GRAY) }
+        metricStatus.forEach { it.text = DataStatus.NA.label; it.setTextColor(GRAY) }
+        statsText.text = "Menunggu data…"
+    }
+
+    private fun renderMetrics(s: PerfSample) {
+        val shown = listOf(MetricFormatter.cpu(s), MetricFormatter.gpu(s), MetricFormatter.ram(s), MetricFormatter.fps(s))
+        shown.forEachIndexed { i, m ->
+            metricValues[i].apply {
+                text = m.value
+                setTextColor(if (m.status == DataStatus.NA) GRAY else WHITE)
+            }
+            metricStatus[i].apply {
+                text = m.status.label
+                setTextColor(statusColor(m.status))
+            }
         }
+        val gpuName = s.gpuRenderer ?: "tidak terbaca"
+        val hz = s.refreshRateHz?.let { String.format(Locale.US, "%.0f Hz (bukan FPS)", it) } ?: "N/A"
+        statsText.text = MetricFormatter.strip(s).joinToString("\n\n") { m ->
+            "${m.title}: ${m.value}  [${m.status.label}]\n${m.detail}"
+        } + "\n\n" + MetricFormatter.cpuDetail(s) +
+            "\nGPU: $gpuName\nLayar: $hz" +
+            "\nThermal: ${ThermalLabels.name(s.thermalStatus)}" +
+            "\nBaterai: ${s.batteryPercent?.let { "$it%" } ?: "N/A"}" +
+            "\nPerangkat: ${DeviceInfo.summary()}"
+    }
+
+    private fun startSampling() {
+        if (worker != null) return
+        resetMetrics()
+        liveMonitor = SystemMonitor(
+            applicationContext,
+            includeShell = true,
+            gamePackage = { prefs.activeProfile()?.packageId }
+        )
+        worker = HandlerThread("nova-home").also { it.start() }
+        workerHandler = Handler(worker!!.looper)
+        workerHandler?.post(sampleTask)
+    }
+
+    private fun stopSampling() {
+        workerHandler?.removeCallbacksAndMessages(null)
+        worker?.quitSafely()
+        worker = null
+        workerHandler = null
+        liveMonitor = null
+        lastSample = null
     }
 
     override fun onResume() {
         super.onResume()
         refreshStatus()
         renderProfiles()
+        startSampling()
+    }
+
+    override fun onPause() {
+        stopSampling()
+        super.onPause()
     }
 
     private fun refreshStatus() {
@@ -184,10 +830,40 @@ class MainActivity : Activity() {
             "Panel: " + (if (running) "aktif" else "mati") + "\n" +
             "Profil aktif: $active\n" +
             "Versi: ${BuildConfig.VERSION_NAME} (build ${BuildConfig.VERSION_CODE})"
-        toggleButton.text = if (running) "2. Hentikan Gaming Mode" else "2. Mulai Gaming Mode"
+        toggleButton.text = if (running) "■  Hentikan" else "▶  Mulai Sekarang"
+        modeView.text = "🎮  Profil: ${prefs.activeProfile()?.name ?: "tanpa profil"}  ▾"
+        badgeView.text = if (running) "⚡ Aktif" else "⚡ Siap"
+        val badgeColor = if (running) GREEN else ACCENT
+        badgeView.setTextColor(badgeColor)
+        badgeView.background = GradientDrawable().apply {
+            setColor(0x22000000)
+            cornerRadius = dp(14).toFloat()
+            setStroke(dp(2), badgeColor)
+        }
+        readyText.text = if (running) "Gaming Mode berjalan" else "Siap Digunakan"
+        noteText.text = when {
+            !granted -> "Izin overlay belum diberikan. Ketuk untuk petunjuk."
+            running -> "Gaming Mode aktif. Ketuk widget mini di tepi layar."
+            else -> "Selamat bermain dengan NOVA GAME AI! Tekan Mulai Sekarang."
+        }
 
         ShizukuBridge.ensureBound(applicationContext)
+        refreshAccessStatus()
+    }
+
+    private fun refreshAccessStatus() {
         shizukuStatus.text = "Status Shizuku: " + ShizukuBridge.state(this).label
+        dumpStatus.text = "Izin DUMP: " + if (DumpAccess.isGranted(this)) {
+            "diberikan (FPS bisa dibaca tanpa Shizuku)"
+        } else {
+            "belum diberikan"
+        }
+    }
+
+    private fun copyGrantCommand() {
+        val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+        clipboard.setPrimaryClip(ClipData.newPlainText("NOVA ADB", DumpAccess.GRANT_COMMAND))
+        Toast.makeText(this, "Perintah disalin", Toast.LENGTH_SHORT).show()
     }
 
     override fun onDestroy() {
@@ -222,9 +898,11 @@ class MainActivity : Activity() {
     }
 
     private fun runDiagnostic() {
-        if (!ShizukuBridge.isReady()) {
-            diagView.text = "Shizuku belum siap: " + ShizukuBridge.state(this).label
-            ShizukuBridge.ensureBound(applicationContext)
+        ShizukuBridge.ensureBound(applicationContext)
+        val mode = PrivilegedShell.mode(this)
+        if (mode == PrivilegedShell.Mode.NONE) {
+            diagView.text = "Belum ada akses. Shizuku: " + ShizukuBridge.state(this).label +
+                ". Izin DUMP: belum diberikan."
             return
         }
         diagView.text = "Mengukur…"
@@ -232,27 +910,33 @@ class MainActivity : Activity() {
         Thread {
             val out = StringBuilder()
             fun section(title: String, command: String) {
-                val result = ShizukuBridge.run(command)?.trim().orEmpty()
+                val result = PrivilegedShell.run(applicationContext, command)?.trim().orEmpty()
                 out.appendLine("# $title")
                 out.appendLine(if (result.isEmpty()) "(kosong / tidak terbaca)" else result.take(900))
                 out.appendLine()
             }
+            out.appendLine("Mode akses: " + if (mode == PrivilegedShell.Mode.DUMP) {
+                "DUMP (hanya dumpsys; bagian CPU/GPU/perangkat akan kosong)"
+            } else {
+                "Shizuku"
+            })
+            out.appendLine()
             section("Perangkat", "getprop ro.product.model; getprop ro.board.platform; getprop ro.hardware")
             section("CPU (/proc/stat)", "head -n 1 /proc/stat")
             section("GPU (file yang terbaca)", ShellSampler.GPU_COMMAND)
             section("Daftar devfreq", "ls /sys/class/devfreq 2>&1 | head -n 20")
-            val focus = ShizukuBridge.run(ShellSampler.FOCUS_COMMAND).orEmpty()
+            val focus = PrivilegedShell.run(applicationContext, ShellSampler.FOCUS_COMMAND).orEmpty()
             section("Fokus layar", ShellSampler.FOCUS_COMMAND)
             val pkg = pkgFromProfile
                 ?: ShellParsers.parseFocusedPackage(focus)?.takeIf { it != packageName }
             if (pkg != null) {
                 section("Layer SurfaceFlinger untuk $pkg", "dumpsys SurfaceFlinger --list | grep '$pkg'")
                 val layer = ShellParsers.pickLayerCandidates(
-                    ShizukuBridge.run("dumpsys SurfaceFlinger --list").orEmpty(), pkg
+                    PrivilegedShell.run(applicationContext, "dumpsys SurfaceFlinger --list").orEmpty(), pkg
                 ).firstOrNull()
                 if (layer != null && !layer.contains('\'')) {
                     val fps = ShellParsers.parseFpsFromLatency(
-                        ShizukuBridge.run("dumpsys SurfaceFlinger --latency '$layer'").orEmpty()
+                        PrivilegedShell.run(applicationContext, "dumpsys SurfaceFlinger --latency '$layer'").orEmpty()
                     )
                     out.appendLine("# FPS layer pertama: " + (fps?.let { Math.round(it).toString() } ?: "tidak terbaca"))
                 }

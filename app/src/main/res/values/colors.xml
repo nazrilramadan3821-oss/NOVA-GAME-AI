@@ -2,4 +2,10 @@
 <resources>
     <color name="nova_bg">#0B1220</color>
     <color name="nova_cyan">#00E5FF</color>
+    <color name="nova_neon_blue">#00F3FF</color>
+    <color name="nova_neon_purple">#BD00FF</color>
+    <color name="nova_neon_red">#FF0055</color>
+    <color name="nova_neon_green">#00FF66</color>
+    <color name="nova_panel_bg">#CC0F172A</color>
+    <color name="nova_border">#3300E5FF</color>
 </resources>

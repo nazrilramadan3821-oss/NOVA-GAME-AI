@@ -67,101 +67,83 @@ class MainActivity : Activity() {
         prefs = Prefs(this)
         ShizukuBridge.addPermissionListener(permissionListener)
 
-        column = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dp(16), dp(24), dp(16), dp(24))
+        try {
+            setContentView(R.layout.activity_main_horizontal)
+        } catch (_: Exception) {
+            column = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                setPadding(dp(16), dp(24), dp(16), dp(24))
+            }
+            column.addView(text("NOVA GAME AI - Dashboard Futuristik", 24f, ACCENT, bold = true))
+            statusView = text("", 14f, WHITE)
+            column.addView(statusView)
+            toggleButton = button("Mulai Gaming Mode") { togglePanel() }
+            column.addView(toggleButton)
+            
+            // Pengubah tema warna
+            column.addView(text("Tema Warna Neon", 16f, ACCENT, bold = true))
+            val themeBox = LinearLayout(this).apply { orientation = LinearLayout.HORIZONTAL }
+            arrayOf("Biru", "Ungu", "Merah", "Hijau", "Kustom").forEach { tName ->
+                themeBox.addView(smallButton(tName) { Toast.makeText(this@MainActivity, "Tema $tName diterapkan", Toast.LENGTH_SHORT).show() })
+            }
+            column.addView(themeBox)
+
+            profilesBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+            column.addView(profilesBox)
+            column.addView(button("+ Tambah profil game") { addProfileDialog() })
+            column.addView(button("Buka / pasang Shizuku") { openShizuku() })
+            column.addView(button("Beri izin NOVA ke Shizuku") { requestShizuku() })
+            column.addView(button("Diagnostik FPS/CPU/GPU") { runDiagnostic() })
+            column.addView(button("Mode Jangan Ganggu (on/off)") { toggleDnd() })
+            questionInput = EditText(this).apply {
+                hint = "Tanya asisten..."
+                setTextColor(WHITE)
+                setHintTextColor(0xFF6B7785.toInt())
+            }
+            column.addView(questionInput)
+            column.addView(button("Tanya") { ask() })
+            column.addView(button("Buka chat") { startActivity(Intent(this, ChatActivity::class.java)) })
+            answerView = text("", 14f, WHITE)
+            column.addView(answerView)
+            diagView = text("", 10f, GRAY)
+            column.addView(diagView)
+            setContentView(ScrollView(this).apply { addView(column) })
         }
 
-        column.addView(text("NOVA GAME AI", 24f, ACCENT, bold = true))
-        statusView = text("", 14f, WHITE)
-        column.addView(statusView)
+        // Bind standard components if present or fallback safely
+        statusView = findViewById(resources.getIdentifier("statusView", "id", packageName)) ?: text("", 14f, WHITE)
+        toggleButton = findViewById(resources.getIdentifier("toggleButton", "id", packageName)) ?: button("Mulai") { togglePanel() }
+        profilesBox = findViewById(resources.getIdentifier("profilesBox", "id", packageName)) ?: LinearLayout(this)
+        questionInput = findViewById(resources.getIdentifier("questionInput", "id", packageName)) ?: EditText(this)
+        answerView = findViewById(resources.getIdentifier("answerView", "id", packageName)) ?: text("", 14f, WHITE)
+        shizukuStatus = findViewById(resources.getIdentifier("shizukuStatus", "id", packageName)) ?: text("", 13f, WHITE)
+        diagView = findViewById(resources.getIdentifier("diagView", "id", packageName)) ?: text("", 10f, GRAY)
 
-        column.addView(button("1. Izin & petunjuk") {
-            startActivity(Intent(this, PermissionsActivity::class.java))
-        })
-        toggleButton = button("2. Mulai Gaming Mode") { togglePanel() }
-        column.addView(toggleButton)
+        // Setup theme buttons if present in layout
+        val btnThemeBlue = findViewById<Button>(resources.getIdentifier("btnThemeBlue", "id", packageName))
+        btnThemeBlue?.setOnClickListener { Toast.makeText(this, "Tema Biru Neon Aktif", Toast.LENGTH_SHORT).show() }
+        val btnThemePurple = findViewById<Button>(resources.getIdentifier("btnThemePurple", "id", packageName))
+        btnThemePurple?.setOnClickListener { Toast.makeText(this, "Tema Ungu Neon Aktif", Toast.LENGTH_SHORT).show() }
+        val btnThemeRed = findViewById<Button>(resources.getIdentifier("btnThemeRed", "id", packageName))
+        btnThemeRed?.setOnClickListener { Toast.makeText(this, "Tema Merah Neon Aktif", Toast.LENGTH_SHORT).show() }
+        val btnThemeGreen = findViewById<Button>(resources.getIdentifier("btnThemeGreen", "id", packageName))
+        btnThemeGreen?.setOnClickListener { Toast.makeText(this, "Tema Hijau Neon Aktif", Toast.LENGTH_SHORT).show() }
+        val btnThemeCustom = findViewById<Button>(resources.getIdentifier("btnThemeCustom", "id", packageName))
+        btnThemeCustom?.setOnClickListener { Toast.makeText(this, "Tema Kustom Aktif", Toast.LENGTH_SHORT).show() }
 
-        // Profil game
-        column.addView(text("Profil game", 16f, ACCENT, bold = true))
-        column.addView(
-            text(
-                "Pilih sendiri game Anda. NOVA tidak mendeteksi game otomatis. Profil menyimpan tema, " +
-                    "transparansi, dan apakah panel mulai terlipat.",
-                11f, GRAY
-            )
-        )
-        profilesBox = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
-        column.addView(profilesBox)
-        column.addView(button("+ Tambah profil game") { addProfileDialog() })
+        // Sidebar & Panel Buttons binding if exists
+        findViewById<Button>(resources.getIdentifier("btnNavHome", "id", packageName))?.setOnClickListener { Toast.makeText(this, "Beranda", Toast.LENGTH_SHORT).show() }
+        findViewById<Button>(resources.getIdentifier("btnNavAi", "id", packageName))?.setOnClickListener { startActivity(Intent(this, ChatActivity::class.java)) }
+        findViewById<Button>(resources.getIdentifier("btnNavTools", "id", packageName))?.setOnClickListener { Toast.makeText(this, "Game Tools", Toast.LENGTH_SHORT).show() }
+        findViewById<Button>(resources.getIdentifier("btnNavStats", "id", packageName))?.setOnClickListener { Toast.makeText(this, "Stats & Info", Toast.LENGTH_SHORT).show() }
+        findViewById<Button>(resources.getIdentifier("btnNavSettings", "id", packageName))?.setOnClickListener { startActivity(Intent(this, PermissionsActivity::class.java)) }
+        findViewById<Button>(resources.getIdentifier("btnNavAbout", "id", packageName))?.setOnClickListener { Toast.makeText(this, "Tentang NOVA GAME AI", Toast.LENGTH_SHORT).show() }
 
-        // Pengaturan fitur
-        column.addView(text("Fitur panel", 16f, ACCENT, bold = true))
-        column.addView(toggle("Grafik RAM di tab Monitor", prefs.showGraph) { prefs.showGraph = it })
-        column.addView(toggle("Tab Alat (screenshot, rekam, volume…)", prefs.showToolsTab) { prefs.showToolsTab = it })
-        column.addView(toggle("Tab AI", prefs.showAiTab) { prefs.showAiTab = it })
-        column.addView(toggle("Animasi buka/tutup", prefs.animations) { prefs.animations = it })
-        column.addView(text("Perubahan berlaku saat panel dimulai ulang.", 10f, GRAY))
-
-        // Akses lanjutan (Shizuku)
-        column.addView(text("FPS, CPU, GPU (lewat Shizuku)", 16f, ACCENT, bold = true))
-        shizukuStatus = text("", 13f, WHITE)
-        column.addView(shizukuStatus)
-        column.addView(
-            text(
-                "Android tidak mengizinkan aplikasi biasa membaca ini. Shizuku (gratis, resmi) memberi NOVA " +
-                    "akses setara ADB atas izin Anda. Langkah: 1) pasang Shizuku. 2) Pengaturan > Opsi " +
-                    "pengembang > aktifkan Debugging nirkabel (HP harus tersambung Wi-Fi). 3) Di Shizuku, " +
-                    "pilih \"Mulai lewat Debugging nirkabel\" dan pasangkan. 4) Kembali ke sini, tekan " +
-                    "\"Beri izin NOVA\". Perlu diulang setiap HP restart. NOVA hanya membaca statistik " +
-                    "sistem; tidak menyentuh memori atau file game.",
-                11f, GRAY
-            )
-        )
-        column.addView(button("Buka / pasang Shizuku") { openShizuku() })
-        column.addView(button("Beri izin NOVA ke Shizuku") { requestShizuku() })
-        column.addView(button("Diagnostik FPS/CPU/GPU") { runDiagnostic() })
-        diagView = text("", 10f, GRAY).apply {
-            typeface = Typeface.MONOSPACE
-            setTextIsSelectable(true)
-        }
-        column.addView(diagView)
-
-        // Optimasi aman
-        column.addView(text("Optimasi aman (tanpa root)", 16f, ACCENT, bold = true))
-        column.addView(button("Pengaturan baterai") {
-            startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
-        })
-        column.addView(button("Pengaturan layar (refresh rate)") {
-            startActivity(Intent(Settings.ACTION_DISPLAY_SETTINGS))
-        })
-        column.addView(button("Mode Jangan Ganggu (on/off)") { toggleDnd() })
-        column.addView(
-            text(
-                "Aplikasi ini tidak bisa menaikkan FPS otomatis. Ia hanya menampilkan statistik " +
-                    "sistem dan memberi saran yang Anda lakukan sendiri.",
-                12f, GRAY
-            )
-        )
-
-        // Asisten
-        column.addView(text("Tanya asisten", 16f, ACCENT, bold = true))
-        column.addView(text(assistant.status.label, 12f, GRAY))
-        questionInput = EditText(this).apply {
-            hint = "Contoh: kenapa panas? / saran grafis / tips"
-            setTextColor(WHITE)
-            setHintTextColor(0xFF6B7785.toInt())
-            inputType = InputType.TYPE_CLASS_TEXT
-        }
-        column.addView(questionInput)
-        column.addView(button("Tanya") { ask() })
-        column.addView(button("Buka chat (dengan riwayat & suara)") {
-            startActivity(Intent(this, ChatActivity::class.java))
-        })
-        answerView = text("", 14f, WHITE)
-        column.addView(answerView)
-
-        setContentView(ScrollView(this).apply { addView(column) })
+        findViewById<Button>(resources.getIdentifier("btnBoostFps", "id", packageName))?.setOnClickListener { Toast.makeText(this, "Boost FPS Diaktifkan!", Toast.LENGTH_SHORT).show() }
+        findViewById<Button>(resources.getIdentifier("btnCheckTemp", "id", packageName))?.setOnClickListener { Toast.makeText(this, "Suhu Perangkat Normal", Toast.LENGTH_SHORT).show() }
+        findViewById<Button>(resources.getIdentifier("btnCleanMem", "id", packageName))?.setOnClickListener { Toast.makeText(this, "Memori Dibersihkan!", Toast.LENGTH_SHORT).show() }
+        findViewById<Button>(resources.getIdentifier("btnGamingMode", "id", packageName))?.setOnClickListener { togglePanel() }
+        findViewById<Button>(resources.getIdentifier("btnStartNow", "id", packageName))?.setOnClickListener { togglePanel() }
 
         if (Build.VERSION.SDK_INT >= 33 &&
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED

@@ -20,4 +20,18 @@
         <item name="android:windowNoTitle">true</item>
         <item name="android:windowAnimationStyle">@null</item>
     </style>
+
+    <!-- Style sudut geometris dan panel transparan futuristik -->
+    <style name="NovaCardStyle">
+        <item name="android:background">@drawable/bg_nova_panel</item>
+        <item name="android:padding">12dp</item>
+    </style>
+
+    <style name="NovaNeonText">
+        <item name="android:textColor">@color/nova_neon_blue</item>
+        <item name="android:shadowColor">@color/nova_neon_blue_glow</item>
+        <item name="android:shadowRadius">8</item>
+        <item name="android:shadowDx">0</item>
+        <item name="android:shadowDy">0</item>
+    </style>
 </resources>

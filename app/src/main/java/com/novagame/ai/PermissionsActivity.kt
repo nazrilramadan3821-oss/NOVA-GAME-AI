@@ -101,7 +101,7 @@ class PermissionsActivity : Activity() {
             "Hanya untuk tombol Jangan Ganggu.",
             dnd,
             "Buka pengaturan"
-        ) { startActivity(Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS)) }
+        ) { com.novagame.ai.util.DndSettings.open(this) }
 
         info(
             "Rekam layar",

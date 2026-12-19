@@ -1190,7 +1190,7 @@ class MainActivity : Activity() {
         val manager = getSystemService(NotificationManager::class.java)
         if (!manager.isNotificationPolicyAccessGranted) {
             Toast.makeText(this, "Izinkan akses Jangan Ganggu untuk NOVA", Toast.LENGTH_LONG).show()
-            startActivity(Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS))
+            com.novagame.ai.util.DndSettings.open(this)
             return
         }
         val turnOn = manager.currentInterruptionFilter == NotificationManager.INTERRUPTION_FILTER_ALL

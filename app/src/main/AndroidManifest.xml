@@ -16,6 +16,8 @@
         android:name="android.permission.WRITE_SETTINGS"
         tools:ignore="ProtectedPermissions" />
 
+    <!-- Wajib agar NOVA muncul di daftar "Akses Jangan Ganggu"; tanpa ini tombol Jangan Ganggu tidak bisa diizinkan. -->
+    <uses-permission android:name="android.permission.ACCESS_NOTIFICATION_POLICY" />
     <!-- Opsional: diberikan pengguna lewat ADB (pm grant) agar NOVA bisa membaca FPS lewat dumpsys tanpa Shizuku. -->
     <uses-permission
         android:name="android.permission.DUMP"

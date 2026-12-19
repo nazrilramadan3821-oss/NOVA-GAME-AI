@@ -999,7 +999,12 @@ class OverlayService : Service() {
         val manager = getSystemService(NotificationManager::class.java)
         if (!manager.isNotificationPolicyAccessGranted) {
             Toast.makeText(this, "Izinkan akses Jangan Ganggu untuk NOVA", Toast.LENGTH_LONG).show()
-            launchSettings(Intent(Settings.ACTION_NOTIFICATION_POLICY_ACCESS_SETTINGS))
+            launchSettings(
+                Intent(
+                    Settings.ACTION_NOTIFICATION_POLICY_ACCESS_DETAIL_SETTINGS,
+                    Uri.parse("package:$packageName")
+                )
+            )
             return
         }
         val turnOn = !dndActive(manager)

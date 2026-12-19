@@ -22,7 +22,8 @@ data class PerfSample(
     val fps: Float? = null,
     val cpuPercent: Int? = null,
     val gpuPercent: Int? = null,
-    val shellActive: Boolean = false
+    val shellActive: Boolean = false,
+    val refreshRateHz: Float = 0f
 ) {
     val ramUsedPercent: Int
         get() = if (ramTotalMb <= 0) 0 else (((ramTotalMb - ramAvailMb) * 100) / ramTotalMb).toInt()

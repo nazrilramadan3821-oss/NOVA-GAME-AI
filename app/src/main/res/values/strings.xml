@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="accessibility_description">NOVA memakai layanan ini hanya untuk menjalankan aksi sistem Tangkapan Layar saat Anda menekan tombol Screenshot di panel. NOVA tidak membaca isi layar dan tidak mengendalikan aplikasi lain.</string>
+</resources>

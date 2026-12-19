@@ -5,4 +5,19 @@
         <item name="android:statusBarColor">@color/nova_bg</item>
         <item name="android:navigationBarColor">@color/nova_bg</item>
     </style>
+
+    <!-- Jendela chat kecil di atas game -->
+    <style name="Theme.Nova.Dialog" parent="android:Theme.DeviceDefault.Dialog">
+        <item name="android:windowBackground">@color/nova_bg</item>
+        <item name="android:windowMinWidthMajor">80%</item>
+        <item name="android:windowMinWidthMinor">92%</item>
+    </style>
+
+    <!-- Activity transparan untuk meminta izin rekam layar -->
+    <style name="Theme.Nova.Translucent" parent="android:Theme.DeviceDefault.NoActionBar">
+        <item name="android:windowIsTranslucent">true</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:windowNoTitle">true</item>
+        <item name="android:windowAnimationStyle">@null</item>
+    </style>
 </resources>

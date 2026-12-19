@@ -1,13 +1,31 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
 
     <!-- Panel melayang di atas aplikasi lain (diberikan pengguna lewat pengaturan Android). -->
     <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
     <!-- Layanan foreground untuk monitoring. -->
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+    <!-- Rekam layar (juga butuh persetujuan MediaProjection setiap sesi). -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
     <!-- Android 13+: agar notifikasi "monitoring aktif" terlihat. -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- Hanya untuk tombol kecerahan; pengguna memberi izin lewat pengaturan Android. -->
+    <uses-permission
+        android:name="android.permission.WRITE_SETTINGS"
+        tools:ignore="ProtectedPermissions" />
+
+    <!-- Visibilitas paket: daftar aplikasi launcher (pilih game) dan pengenalan suara. -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
+        <intent>
+            <action android:name="android.speech.action.RECOGNIZE_SPEECH" />
+        </intent>
+    </queries>
 
     <application
         android:allowBackup="false"
@@ -24,6 +42,22 @@
             </intent-filter>
         </activity>
 
+        <activity
+            android:name=".PermissionsActivity"
+            android:exported="false" />
+
+        <activity
+            android:name=".chat.ChatActivity"
+            android:exported="false"
+            android:theme="@style/Theme.Nova.Dialog"
+            android:windowSoftInputMode="adjustResize" />
+
+        <activity
+            android:name=".record.RecordPermissionActivity"
+            android:excludeFromRecents="true"
+            android:exported="false"
+            android:theme="@style/Theme.Nova.Translucent" />
+
         <service
             android:name=".overlay.OverlayService"
             android:exported="false"
@@ -31,6 +65,25 @@
             <property
                 android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
                 android:value="Floating overlay panel that shows system RAM and temperature while gaming" />
+        </service>
+
+        <service
+            android:name=".record.RecordService"
+            android:exported="false"
+            android:foregroundServiceType="mediaProjection" />
+
+        <!-- Hanya untuk aksi sistem "Tangkapan Layar". Tidak membaca isi layar. -->
+        <service
+            android:name=".tools.NovaAccessibilityService"
+            android:exported="false"
+            android:label="NOVA Screenshot"
+            android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
+            <intent-filter>
+                <action android:name="android.accessibilityservice.AccessibilityService" />
+            </intent-filter>
+            <meta-data
+                android:name="android.accessibilityservice"
+                android:resource="@xml/nova_accessibility" />
         </service>
 
     </application>
